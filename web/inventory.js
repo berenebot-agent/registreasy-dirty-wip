@@ -51,6 +51,15 @@ function showNotice(message, isError) {
   notice.classList.toggle('error', !!isError);
   notice.classList.remove('hidden');
 }
+let toastTimer;
+function showToast(message, isError) {
+  let t = document.querySelector('#toast');
+  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
+  t.textContent = message;
+  t.className = 'show' + (isError ? ' error' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
+}
 function describe(plan) {
   const tagList = plan.tags.join(', ');
   const scope = plan.scope === 'repository'
@@ -71,9 +80,9 @@ async function deleteFlow(repo, tag) {
     const done = await callDelete({ ...body, plan_id: plan.plan_id });
     await load();
     const target = done.scope === 'repository' ? 'the selected manifests in ' + done.repository : done.repository + ':' + done.tag;
-    if (session && inventory) showNotice('Deleted ' + target + '.', false);
+    if (session && inventory) showToast('Deleted ' + target + '.', false);
   } catch (error) {
-    if (session) showNotice('Delete failed: ' + error.message, true);
+    if (session) showToast('Delete failed: ' + error.message, true);
   }
 }
 function button(label, className, onClick) {

@@ -30,3 +30,6 @@ button.primary{width:100%;padding:13px 16px;font-size:15px}
 button.danger{background:transparent;color:#b3263e;border:1px solid #e3b4bc}button.danger:hover:not(:disabled){background:#b3263e;color:white;border-color:#b3263e}button.small{white-space:nowrap}
 @media(max-width:660px){table{min-width:0}thead{display:none}tr{display:block;padding:10px 14px;border-top:1px solid #ebeff5}td{display:block;border:0;padding:3px 0}td.actions{text-align:left;padding-top:8px}}
 @media(prefers-color-scheme:dark){button.danger{color:#ff9aaa;border-color:#774452}button.danger:hover:not(:disabled){background:#b3263e;color:white}tr{border-color:#2b394c}}
+
+#toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);max-width:90vw;padding:11px 20px;border-radius:30px;background:#14213a;color:#fff;font-size:13px;font-weight:600;box-shadow:0 6px 24px rgba(0,0,0,.25);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:50;overflow-wrap:anywhere;text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}#toast.error{background:#ab3144}
