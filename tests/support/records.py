@@ -58,14 +58,19 @@ def _emit(line):
 
 def note(message):
     """Record a diagnostic under the test that is running now."""
-    where = _where(1)
+    # _where(2): skip this function, so the note names the caller's own line.
+    where = _where(2)
     NOTES.append((where, str(message)))
     owner = current_test() or "<no test>"
     _emit(f"NOTE {owner} {where}: {message}")
 
 
 def _record_assert(where, message):
-    ASSERTIONS.append((where, str(message)))
+    # One record is one line: a message may be multi-line (unittest's own text
+    # ends with a '- actual / + expected' block), and a newline inside it would
+    # split it into stray records the analyser cannot attribute.
+    message = " ".join(str(message).splitlines()).strip()
+    ASSERTIONS.append((where, message))
     _emit(f"ASSERT {where}: {message}")
 
 
@@ -78,7 +83,14 @@ class TestCase(unittest.TestCase):
     """
 
     def fail(self, msg=None):  # noqa: A003 - unittest API
-        _record_assert(_where(2), msg if msg is not None else "assertion failed")
+        # unittest's own assert* internals call fail() on their way to raising
+        # (assertMultiLineEqual -> self.fail(...)). The assert* helpers above
+        # have already recorded that failure with the test's own line, and a
+        # second record would point at unittest/case.py. Only a direct fail()
+        # from test code is recorded here.
+        caller = sys._getframe(1).f_code.co_filename
+        if not caller.startswith(os.path.dirname(os.path.abspath(unittest.__file__))):
+            _record_assert(_where(2), msg if msg is not None else "assertion failed")
         super().fail(msg)
 
     def assertEqual(self, first, second, msg=None):
@@ -250,7 +262,13 @@ class RecordingResult(unittest.TextTestResult):
             tb = tb.tb_next
         for frame in reversed(frames):
             path = frame.tb_frame.f_code.co_filename
+            # Skip this helper and the stdlib assertion machinery: when
+            # assertEqual() in this module raises, the traceback still carries
+            # unittest/case.py, and recording it would duplicate the assertion
+            # with a path nobody can open from the test.
             if path.startswith(os.path.dirname(os.path.abspath(__file__))):
+                continue
+            if path.startswith(os.path.dirname(os.path.abspath(unittest.__file__))):
                 continue
             where = f"{_relative(path)}:{frame.tb_lineno}"
             _record_assert(where, f"{kind.__name__}: {value}")
@@ -266,15 +284,23 @@ class RecordingResult(unittest.TextTestResult):
             note(f"subtest {params}: {kind.__name__}: {value}")
 
 
-def discover(module_path="tests"):
-    """The whole suite, in a deterministic order."""
-    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    directory = os.path.join(root, module_path)
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    if directory not in sys.path:
-        sys.path.insert(0, directory)
-    return unittest.defaultTestLoader.discover(directory, top_level_dir=directory)
+_SUITES = {}
+
+
+def discover():
+    """The whole suite, in a deterministic order; built once per process.
+
+    A run plans its tests and then runs them, and test discovery imports every
+    test module. Doing that twice would double the fixed startup cost.
+    """
+    if "all" not in _SUITES:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        directory = os.path.join(root, "tests")
+        for path in (root, directory):
+            if path not in sys.path:
+                sys.path.insert(0, path)
+        _SUITES["all"] = unittest.defaultTestLoader.discover(directory, top_level_dir=directory)
+    return _SUITES["all"]
 
 
 def list_tests():
@@ -317,10 +343,23 @@ def _result_class(recorder):
 
 def select(pattern):
     """Suite of every test whose id matches the regex `pattern` (full match)."""
+    if pattern in _SUITES:
+        return _SUITES[pattern]
     keep = [t for t in _walk(discover()) if re.fullmatch(pattern, Recorder.id_for(t))]
     suite = unittest.TestSuite()
     for test in keep:
         suite.addTest(test)
+    _SUITES[pattern] = suite
+    return suite
+
+
+def selected(ids):
+    """Suite of exactly these test ids, in this order, from one discovery pass."""
+    wanted = set(ids)
+    suite = unittest.TestSuite()
+    for test in _walk(discover()):
+        if Recorder.id_for(test) in wanted:
+            suite.addTest(test)
     return suite
 
 
