@@ -18,6 +18,14 @@ class RepositoryNameTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(inventory.valid_repo(name))
 
+    def test_registry_paths_allow_a_leading_underscore(self):
+        # The API may not name such a repository, but inventory must still
+        # report its tag dates instead of silently showing none.
+        self.assertTrue(inventory.valid_repo("test/test__app", inventory.REPO_DIR_RE))
+        self.assertFalse(inventory.valid_repo("test/_app", inventory.REPO_DIR_RE))
+        self.assertTrue(inventory.valid_repo("_test/app", inventory.REPO_DIR_RE))
+        self.assertFalse(inventory.valid_repo("_test/app"))
+
 
 class ManifestMetadataTest(unittest.TestCase):
     def test_size_for_selected_platform(self):

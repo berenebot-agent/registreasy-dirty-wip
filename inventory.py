@@ -257,6 +257,8 @@ def call(method, path, accept="application/json"):
 
 REPO_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
 REPO_RE = re.compile(rf"{REPO_COMPONENT}(?:/{REPO_COMPONENT})*")
+# Registry paths may also have a leading underscore component (test/test__app).
+REPO_DIR_RE = re.compile(rf"_?(?:{REPO_COMPONENT}/)*{REPO_COMPONENT}")
 TAG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 DIGEST_RE = re.compile(r"sha256:[a-f0-9]{64}")
 PLAN_RE = re.compile(r"[a-f0-9]{64}")
@@ -289,13 +291,13 @@ def paged(path, key):
         last = items[-1]
 
 
-def valid_repo(repo):
-    return isinstance(repo, str) and len(repo) <= 255 and REPO_RE.fullmatch(repo) is not None
+def valid_repo(repo, pattern=REPO_RE):
+    return isinstance(repo, str) and len(repo) <= 255 and pattern.fullmatch(repo) is not None
 
 
 def tag_updated(repo, tag):
     # Registry v2 filesystem tag-link mtime, NOT an authoritative push audit log.
-    if not valid_repo(repo):
+    if not valid_repo(repo, REPO_DIR_RE):
         return None
     if not TAG_RE.fullmatch(tag):
         return None

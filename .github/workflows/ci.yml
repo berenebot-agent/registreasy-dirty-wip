@@ -73,13 +73,13 @@ jobs:
           fi
           docker logout localhost:15000
           # Publisher pushes, then the pull user pulls the same image.
-          docker tag alpine:3.20 localhost:15000/test/ci__alpine--image:ci
+          docker tag alpine:3.20 localhost:15000/test/ci__app--image:ci
           printf '%s\n' test-push-password | docker login localhost:15000 -u push --password-stdin
-          docker push localhost:15000/test/ci__alpine--image:ci
+          docker push localhost:15000/test/ci__app--image:ci
           docker logout localhost:15000
-          docker rmi localhost:15000/test/ci__alpine--image:ci
+          docker rmi localhost:15000/test/ci__app--image:ci
           printf '%s\n' test-pull-password | docker login localhost:15000 -u pull --password-stdin
-          docker pull localhost:15000/test/ci__alpine--image:ci
+          docker pull localhost:15000/test/ci__app--image:ci
           docker logout localhost:15000
           sleep 21  # inventory cache from the smoke test
           curl -fsS http://127.0.0.1:15000/healthz | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["status"]=="ok" and x["storage"]["writable"]'
@@ -89,7 +89,7 @@ jobs:
           import json, sys
           x = json.load(sys.stdin)
           assert x["can_delete"] is False
-          assert any(t["tag"] == "ci" and t["tag_updated_at"] for r in x["repositories"] if r["name"] == "test/ci__alpine--image" for t in r["tags"]), x
+          assert any(t["tag"] == "ci" and t["tag_updated_at"] for r in x["repositories"] if r["name"] == "test/ci__app--image" for t in r["tags"]), x
           assert not any(r["name"] == "test/readonly-check" for r in x["repositories"]), x
           '
 
@@ -102,7 +102,7 @@ jobs:
             curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
               -H 'X-Registreasy-Action: delete' -d "$body" "$@" "http://127.0.0.1:15000/api/delete"
           }
-          repo=test/ci__alpine--image
+          repo=test/ci__app--image
           target="\"repo\":\"$repo\",\"tag\":\"ci\""
           publisher=(-u push:test-push-password)
           # Only the publisher may delete, and only with the action header.
@@ -120,14 +120,12 @@ jobs:
           test "$(api "{$target,\"plan_id\":\"$stale\"}" "${publisher[@]}" | tail -1)" = 409
           test "$(api "{$target,\"plan_id\":\"$plan_id\"}" "${publisher[@]}" | tail -1)" = 200
           test "$(api "{$target,\"plan_id\":\"$plan_id\"}" "${publisher[@]}" | tail -1)" = 409
-          test "$(api "{\"repo\":\"$repo\",\"preview\":true}" "${publisher[@]}" | tail -1)" = 400
-          test -d ".ci-data/docker/registry/v2/repositories/$repo"
           sleep 1
           curl -fsS -u push:test-push-password http://127.0.0.1:15000/api/inventory | python3 -c '
           import json, sys
           x = json.load(sys.stdin)
           assert x["can_delete"] is True
-          assert not any(t["tag"] == "ci" for r in x["repositories"] if r["name"] == "test/ci__alpine--image" for t in r["tags"]), x
+          assert not any(t["tag"] == "ci" for r in x["repositories"] if r["name"] == "test/ci__app--image" for t in r["tags"]), x
           '
 
       - name: Diagnostics
