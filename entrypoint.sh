@@ -2,21 +2,12 @@
 set -Eeuo pipefail
 umask 077
 
-for var in PUSH_PASSWORD PULL_PASSWORD; do
-    if [[ -z "${!var:-}" ]]; then
-        echo "ERROR: $var must be set and non-empty (use long random secrets)" >&2
-        exit 1
-    fi
-    case "${!var}" in
-        change-me-to-a-long-random-secret|change-me-to-another-long-random-secret|your-long-push-password|your-long-pull-password)
-            echo "ERROR: $var is a published example password (use a long random secret)" >&2
-            exit 1 ;;
-    esac
-done
-if [[ "$PUSH_PASSWORD" == "$PULL_PASSWORD" ]]; then
-    echo "ERROR: PUSH_PASSWORD and PULL_PASSWORD must differ" >&2
-    exit 1
-fi
+case "${PUSH_PASSWORD:-}" in
+    "") echo "ERROR: PUSH_PASSWORD must be set and non-empty (use long random secrets)" >&2; exit 1 ;;
+    change-me-to-a-long-random-secret|change-me-to-another-long-random-secret|your-long-push-password|your-long-pull-password)
+        echo "ERROR: PUSH_PASSWORD is a published example password (use a long random secret)" >&2; exit 1 ;;
+    *$'\n'*) echo "ERROR: passwords cannot contain newlines" >&2; exit 1 ;;
+esac
 PUSH_USERNAME="${PUSH_USERNAME:-push}"
 PULL_USERNAME="${PULL_USERNAME:-pull}"
 case "${REQUIRE_HTTPS:-0}" in
@@ -24,6 +15,29 @@ case "${REQUIRE_HTTPS:-0}" in
     0|false|no|"") REQUIRE_HTTPS=0 ;;
     *) echo "ERROR: REQUIRE_HTTPS must be 0 or 1" >&2; exit 1 ;;
 esac
+# ANONYMOUS_PULL=1 lets anyone who can reach the port read images without
+# credentials. The publisher account still guards every write, and the web
+# page always requires a sign-in. The pull account is optional in that mode.
+case "${ANONYMOUS_PULL:-0}" in
+    1|true|yes) ANONYMOUS_PULL=1 ;;
+    0|false|no|"") ANONYMOUS_PULL=0 ;;
+    *) echo "ERROR: ANONYMOUS_PULL must be 0 or 1" >&2; exit 1 ;;
+esac
+if [[ -n "${PULL_PASSWORD:-}" ]]; then
+    case "$PULL_PASSWORD" in
+        change-me-to-a-long-random-secret|change-me-to-another-long-random-secret|your-long-push-password|your-long-pull-password)
+            echo "ERROR: PULL_PASSWORD is a published example password (use a long random secret)" >&2; exit 1 ;;
+        *$'\n'*) echo "ERROR: passwords cannot contain newlines" >&2; exit 1 ;;
+    esac
+    if [[ "$PUSH_PASSWORD" == "$PULL_PASSWORD" ]]; then
+        echo "ERROR: PUSH_PASSWORD and PULL_PASSWORD must differ" >&2
+        exit 1
+    fi
+elif [[ "$ANONYMOUS_PULL" == 0 ]]; then
+    echo "ERROR: PULL_PASSWORD must be set and non-empty (use long random secrets)." >&2
+    echo "       Set ANONYMOUS_PULL=1 to allow pulls without a password instead." >&2
+    exit 1
+fi
 
 for username in "$PUSH_USERNAME" "$PULL_USERNAME"; do
     if [[ ! "$username" =~ ^[a-zA-Z0-9._-]+$ ]]; then
@@ -32,12 +46,8 @@ for username in "$PUSH_USERNAME" "$PULL_USERNAME"; do
     fi
 done
 # Case-insensitive: nginx's map lowercases $remote_user before matching it.
-if [[ "${PUSH_USERNAME,,}" == "${PULL_USERNAME,,}" ]]; then
+if [[ -n "${PULL_PASSWORD:-}" && "${PUSH_USERNAME,,}" == "${PULL_USERNAME,,}" ]]; then
     echo "ERROR: PUSH_USERNAME and PULL_USERNAME must differ (ignoring case)" >&2
-    exit 1
-fi
-if [[ "$PUSH_PASSWORD" == *$'\n'* || "$PULL_PASSWORD" == *$'\n'* ]]; then
-    echo "ERROR: passwords cannot contain newlines" >&2
     exit 1
 fi
 
@@ -46,9 +56,15 @@ chown root:nginx /run/registreasy
 chmod 0750 /run/registreasy
 
 # Use stdin to avoid leaking plaintext passwords through process arguments.
-# push.htpasswd identifies the publisher; users.htpasswd (both accounts) guards /v2/.
+# push.htpasswd identifies the publisher; users.htpasswd (every account that
+# may authenticate) guards /v2/ writes. With ANONYMOUS_PULL=1 and no pull
+# password, users.htpasswd holds only the publisher: it is still consulted for
+# writes and web sign-in, while /v2/ reads skip the challenge entirely.
 printf '%s\n' "$PUSH_PASSWORD" | htpasswd -niB -C 10 "$PUSH_USERNAME" > /run/registreasy/push.htpasswd
-printf '%s\n' "$PULL_PASSWORD" | htpasswd -niB -C 10 "$PULL_USERNAME" > /run/registreasy/users.htpasswd
+: > /run/registreasy/users.htpasswd
+if [[ -n "${PULL_PASSWORD:-}" ]]; then
+    printf '%s\n' "$PULL_PASSWORD" | htpasswd -niB -C 10 "$PULL_USERNAME" >> /run/registreasy/users.htpasswd
+fi
 cat /run/registreasy/push.htpasswd >> /run/registreasy/users.htpasswd
 chown root:nginx /run/registreasy/*.htpasswd
 chmod 0640 /run/registreasy/*.htpasswd
@@ -64,6 +80,11 @@ map \$remote_user \$registreasy_role {
 map \$server_port \$registreasy_require_https {
     default $REQUIRE_HTTPS;
 }
+# ANONYMOUS_PULL=1 accepts unauthenticated reads on /v2/ and skips the
+# Basic-auth challenge for them; writes always challenge and check the publisher.
+map \$server_port \$registreasy_anonymous_pull {
+    default $ANONYMOUS_PULL;
+}
 NGINX_USERS
 chmod 0644 /etc/nginx/registreasy-users.conf
 
@@ -76,7 +97,7 @@ if [[ ! -s /data/.registry-http-secret ]]; then
 fi
 export REGISTRY_HTTP_SECRET="$(cat /data/.registry-http-secret)"
 
-# Child services need neither plain-text password.
+# Child services need no plain-text password.
 unset PUSH_PASSWORD PULL_PASSWORD
 
 nginx -t

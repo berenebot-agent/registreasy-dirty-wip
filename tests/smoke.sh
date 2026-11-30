@@ -7,9 +7,23 @@ endpoint="${endpoint%/}"
 push_user="${PUSH_USERNAME:-push}"
 pull_user="${PULL_USERNAME:-pull}"
 : "${PUSH_PASSWORD:?Set PUSH_PASSWORD when running smoke tests}"
-: "${PULL_PASSWORD:?Set PULL_PASSWORD when running smoke tests}"
+# ANONYMOUS_PULL=1 registries may run without a pull account, and then a pull
+# password need not be configured; the pull checks are skipped in that case.
+anonymous_pull="${ANONYMOUS_PULL:-0}"
+case "$anonymous_pull" in
+    1|true|yes) anonymous_pull=1 ;;
+    *) anonymous_pull=0 ;;
+esac
+has_pull=0
+if [[ -n "${PULL_PASSWORD:-}" ]]; then
+    has_pull=1
+elif [[ "$anonymous_pull" == 0 ]]; then
+    echo "Set PULL_PASSWORD when running smoke tests against a registry that has a pull account." >&2
+    exit 1
+fi
 push=(-u "$push_user:$PUSH_PASSWORD")
-pull=(-u "$pull_user:$PULL_PASSWORD")
+pull=()
+[[ "$has_pull" == 1 ]] && pull=(-u "$pull_user:$PULL_PASSWORD")
 # Wrong-password attempts count towards a per-client lockout. Over plain HTTP the
 # endpoint trusts X-Forwarded-For from this (private) host, so each run uses a
 # throwaway private address and repeated runs never lock out the real one.
@@ -67,27 +81,58 @@ delete_api() {
         -d '{"repo":"smoke/does-not-exist","preview":true}' "$@"
 }
 
-expect 401 "$(request GET /v2/)" "anonymous read challenged"
-expect 401 "$(request GET /v2/ -u "$push_user:incorrect")" "incorrect publisher password rejected"
-expect 401 "$(request GET /v2/ -u "$pull_user:incorrect")" "incorrect pull password rejected"
-expect 200 "$(request GET /v2/ "${pull[@]}")" "pull user can read"
-expect 200 "$(request GET /v2/ "${push[@]}")" "publisher can read"
-expect 200 "$(request HEAD /v2/ "${pull[@]}" --head)" "pull user can HEAD"
+# --- Reads on /v2/ ------------------------------------------------------------
+if [[ "$anonymous_pull" == 1 ]]; then
+    expect 200 "$(request GET /v2/)" "anonymous read allowed when ANONYMOUS_PULL=1"
+    expect 200 "$(request HEAD /v2/ --head)" "anonymous HEAD allowed when ANONYMOUS_PULL=1"
+    # No challenge is sent, so Docker pulls anonymously rather than with stale
+    # credentials; a client that still sends the publisher's is not refused.
+    expect 200 "$(request GET /v2/ "${push[@]}")" "publisher can read"
+    anon_headers="$(curl -sS --max-time 15 --dump-header - --output /dev/null "$endpoint/v2/" 2>/dev/null)"
+    if grep -qi '^www-authenticate:' <<<"$anon_headers"; then
+        record FAIL "reads are not challenged under ANONYMOUS_PULL=1" \
+            "$(smoke_where "$LINENO"): unexpected WWW-Authenticate on an anonymous read"
+        note "headers: $(tr -d '\r' <<<"$anon_headers" | tr '\n' '|')"
+        smoke_die
+    fi
+    echo "PASS: reads are not challenged under ANONYMOUS_PULL=1"
+    record PASS "reads are not challenged under ANONYMOUS_PULL=1"
+    # A GET is not challenged, so whatever password a client sends is ignored;
+    # the write below is where a wrong password must still fail.
+    expect 200 "$(request GET /v2/ -u "$push_user:incorrect")" "read ignores credentials when anonymous pulls are on"
+    expect 401 "$(request POST /v2/smoke/blobs/uploads/ -u "$push_user:incorrect")" "incorrect publisher password cannot start an upload"
+else
+    expect 401 "$(request GET /v2/)" "anonymous read challenged"
+    expect 200 "$(request GET /v2/ "${push[@]}")" "publisher can read"
+    expect 401 "$(request GET /v2/ -u "$push_user:incorrect")" "incorrect publisher password rejected"
+fi
+if [[ "$has_pull" == 1 ]]; then
+    expect 401 "$(request GET /v2/ -u "$pull_user:incorrect")" "incorrect pull password rejected"
+    expect 200 "$(request GET /v2/ "${pull[@]}")" "pull user can read"
+    expect 200 "$(request HEAD /v2/ "${pull[@]}" --head)" "pull user can HEAD"
+fi
 
+# --- Writes on /v2/ -----------------------------------------------------------
 expect 401 "$(request POST /v2/smoke/blobs/uploads/)" "anonymous write challenged"
-expect 403 "$(request POST /v2/smoke/blobs/uploads/ "${pull[@]}")" "pull user cannot start an upload"
-expect 403 "$(request PUT /v2/smoke/manifests/x "${pull[@]}" -H 'Content-Type: application/vnd.oci.image.manifest.v1+json' -d '{}')" "pull user cannot put a manifest"
-expect 403 "$(request DELETE /v2/smoke/manifests/sha256:0000000000000000000000000000000000000000000000000000000000000000 "${pull[@]}")" "pull user cannot delete on /v2/"
+if [[ "$has_pull" == 1 ]]; then
+    expect 403 "$(request POST /v2/smoke/blobs/uploads/ "${pull[@]}")" "pull user cannot start an upload"
+    expect 403 "$(request PUT /v2/smoke/manifests/x "${pull[@]}" -H 'Content-Type: application/vnd.oci.image.manifest.v1+json' -d '{}')" "pull user cannot put a manifest"
+    expect 403 "$(request DELETE /v2/smoke/manifests/sha256:0000000000000000000000000000000000000000000000000000000000000000 "${pull[@]}")" "pull user cannot delete on /v2/"
+fi
 expect 403 "$(request POST /v2/smoke/blobs/uploads/ -u "nobody:whatever")" "unknown user cannot write"
 expect 401 "$(request POST /v2/smoke/blobs/uploads/ -u "$push_user:incorrect")" "publisher name with wrong password cannot write"
 
 expect 200 "$(request GET /)" "inventory page is public"
 expect 200 "$(request GET /healthz)" "health is public"
+# Browsing always needs a password, whatever ANONYMOUS_PULL is set to.
 expect 401 "$(request GET /api/inventory)" "inventory API needs credentials"
-expect 401 "$(request GET /api/inventory -u "$pull_user:incorrect" -H "X-Forwarded-For: $scratch_ip")" "inventory API rejects a wrong password"
-expect 200 "$(request GET /api/inventory "${pull[@]}")" "pull user can read the inventory API"
+expect 401 "$(request GET /api/inventory -H "X-Forwarded-For: $scratch_ip")" "inventory API never allows anonymous reads"
+if [[ "$has_pull" == 1 ]]; then
+    expect 401 "$(request GET /api/inventory -u "$pull_user:incorrect" -H "X-Forwarded-For: $scratch_ip")" "inventory API rejects a wrong password"
+    expect 200 "$(request GET /api/inventory "${pull[@]}")" "pull user can read the inventory API"
+    expect 403 "$(delete_api "${pull[@]}")" "pull user cannot use the delete API"
+fi
 expect 401 "$(delete_api)" "delete API needs credentials"
-expect 403 "$(delete_api "${pull[@]}")" "pull user cannot use the delete API"
 expect 403 "$(request POST /api/delete "${push[@]}" -H 'Content-Type: application/json' -d '{"repo":"x"}')" "delete API requires the action header"
 expect 400 "$(delete_api "${push[@]}")" "publisher reaches the delete API (unknown repo refused)"
 expect 400 "$(request GET "/api/inventory?password=x")" "credentials in the URL are refused"
@@ -106,10 +151,19 @@ signin() {  # signin <user> <password> [curl args...] -> HTTP status; headers in
 }
 cookie_of() { awk 'tolower($1) == "set-cookie:" { sub(/\r$/, ""); split($2, kv, ";"); print kv[1] }' "$workdir/headers"; }
 
-expect 403 "$(signin "$pull_user" "$PULL_PASSWORD" -H "Origin: $origin")" "sign-in requires the action header"
-expect 403 "$(signin "$pull_user" "$PULL_PASSWORD" -H 'X-Registreasy-Action: signin' -H 'Origin: https://evil.example')" "sign-in from another origin is refused"
-expect 401 "$(signin "$pull_user" incorrect -H 'X-Registreasy-Action: signin' -H "Origin: $origin" -H "X-Forwarded-For: $scratch_ip")" "sign-in rejects a wrong password"
-expect 200 "$(signin "$pull_user" "$PULL_PASSWORD" -H 'X-Registreasy-Action: signin' -H "Origin: $origin")" "pull user can sign in"
+# The read-only session checks use the pull account when one exists. Without
+# one (ANONYMOUS_PULL=1 and no pull password) the publisher is the only account
+# that can sign in, so those checks run against it and skip the pull-only ones.
+if [[ "$has_pull" == 1 ]]; then
+    reader_user="$pull_user"; reader_password="$PULL_PASSWORD"
+else
+    reader_user="$push_user"; reader_password="$PUSH_PASSWORD"
+fi
+
+expect 403 "$(signin "$reader_user" "$reader_password" -H "Origin: $origin")" "sign-in requires the action header"
+expect 403 "$(signin "$reader_user" "$reader_password" -H 'X-Registreasy-Action: signin' -H 'Origin: https://evil.example')" "sign-in from another origin is refused"
+expect 401 "$(signin "$reader_user" incorrect -H 'X-Registreasy-Action: signin' -H "Origin: $origin" -H "X-Forwarded-For: $scratch_ip")" "sign-in rejects a wrong password"
+expect 200 "$(signin "$reader_user" "$reader_password" -H 'X-Registreasy-Action: signin' -H "Origin: $origin")" "an account can sign in"
 grep_check "session cookie is HttpOnly and SameSite=Strict" -E '^set-cookie:.*HttpOnly.*SameSite=Strict' "$workdir/headers"
 if [[ "$origin" == https://* ]]; then
     grep_check "HTTPS cookie is __Host- and Secure" -E '^set-cookie: __Host-registreasy_session=.*Secure' "$workdir/headers"
@@ -117,8 +171,10 @@ fi
 pull_cookie="$(cookie_of)"
 expect 200 "$(request GET /api/session -b "$pull_cookie")" "session cookie is accepted"
 expect 200 "$(request GET /api/inventory -b "$pull_cookie")" "session cookie reads the inventory"
-expect 403 "$(request POST /api/delete -b "$pull_cookie" -H "Origin: $origin" -H 'X-Registreasy-Action: delete' \
-    -H 'Content-Type: application/json' -d '{"repo":"smoke/does-not-exist","preview":true}')" "pull session cannot delete"
+if [[ "$has_pull" == 1 ]]; then
+    expect 403 "$(request POST /api/delete -b "$pull_cookie" -H "Origin: $origin" -H 'X-Registreasy-Action: delete' \
+        -H 'Content-Type: application/json' -d '{"repo":"smoke/does-not-exist","preview":true}')" "pull session cannot delete"
+fi
 
 expect 200 "$(signin "$push_user" "$PUSH_PASSWORD" -H 'X-Registreasy-Action: signin' -H "Origin: $origin")" "publisher can sign in"
 push_cookie="$(cookie_of)"
@@ -137,13 +193,16 @@ done
 # address: the endpoint then trusts X-Forwarded-* to simulate other clients.
 if [[ "$origin" == http://* ]]; then
     public=(-H 'X-Forwarded-For: 203.0.113.7')
-    expect 200 "$(request GET /api/inventory "${pull[@]}")" "LAN client may use Basic auth over plain HTTP"
-    expect 403 "$(request GET /api/inventory "${pull[@]}" "${public[@]}")" "public client over plain HTTP is refused (API)"
-    expect 403 "$(request GET /v2/ "${pull[@]}" "${public[@]}")" "public client over plain HTTP is refused (/v2/)"
-    expect 403 "$(signin "$pull_user" "$PULL_PASSWORD" -H 'X-Registreasy-Action: signin' -H "Origin: $origin" "${public[@]}")" "public client cannot sign in over plain HTTP"
+    expect 200 "$(request GET /api/inventory "${push[@]}")" "LAN client may use Basic auth over plain HTTP"
+    expect 403 "$(request GET /api/inventory "${push[@]}" "${public[@]}")" "public client over plain HTTP is refused (API)"
+    expect 403 "$(request GET /v2/ "${push[@]}" "${public[@]}")" "public client over plain HTTP is refused (/v2/)"
+    if [[ "$anonymous_pull" == 1 ]]; then
+        expect 403 "$(request GET /v2/ "${public[@]}")" "public client cannot pull anonymously over plain HTTP"
+    fi
+    expect 403 "$(signin "$reader_user" "$reader_password" -H 'X-Registreasy-Action: signin' -H "Origin: $origin" "${public[@]}")" "public client cannot sign in over plain HTTP"
     expect 200 "$(request GET /healthz "${public[@]}")" "health stays public over plain HTTP"
-    expect 200 "$(request GET /api/inventory "${pull[@]}" "${public[@]}" -H 'X-Forwarded-Proto: https')" "public client via a TLS proxy is allowed"
-    expect 200 "$(signin "$pull_user" "$PULL_PASSWORD" -H 'X-Registreasy-Action: signin' -H "Origin: $origin" "${public[@]}" -H 'X-Forwarded-Proto: https')" "public client via a TLS proxy can sign in"
+    expect 200 "$(request GET /api/inventory "${push[@]}" "${public[@]}" -H 'X-Forwarded-Proto: https')" "public client via a TLS proxy is allowed"
+    expect 200 "$(signin "$reader_user" "$reader_password" -H 'X-Registreasy-Action: signin' -H "Origin: $origin" "${public[@]}" -H 'X-Forwarded-Proto: https')" "public client via a TLS proxy can sign in"
     grep_check "TLS-proxied sign-in gets a __Host- Secure cookie" -E '^set-cookie: __Host-registreasy_session=.*Secure' "$workdir/headers"
     grep_check "HSTS sent over HTTPS" -E '^strict-transport-security:' "$workdir/headers"
     request DELETE /api/session -b "$(cookie_of)" -H "Origin: $origin" -H 'X-Registreasy-Action: signout' "${public[@]}" -H 'X-Forwarded-Proto: https' >/dev/null

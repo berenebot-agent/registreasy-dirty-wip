@@ -74,7 +74,13 @@ def verify_password(user, password, htpasswd):
 
 
 def role_for(user, password):
-    """'push', 'pull' or None for a username/password pair."""
+    """'push', 'pull' or None for a username/password pair.
+
+    ANONYMOUS_PULL deliberately does not reach this function: it only removes
+    the Basic-auth challenge from unauthenticated reads on /v2/. Every web
+    route and the whole API still need a real account, so browsing the
+    inventory always requires a password.
+    """
     if verify_password(user, password, PUSH_HTPASSWD):
         return "push"
     if verify_password(user, password, USERS_HTPASSWD):
