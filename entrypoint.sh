@@ -4,7 +4,7 @@ umask 077
 
 case "${PUSH_PASSWORD:-}" in
     "") echo "ERROR: PUSH_PASSWORD must be set and non-empty (use long random secrets)" >&2; exit 1 ;;
-    change-me-to-a-long-random-secret|change-me-to-another-long-random-secret|your-long-push-password|your-long-pull-password)
+    change-me-*|your-long-*|replace-with-*)
         echo "ERROR: PUSH_PASSWORD is a published example password (use a long random secret)" >&2; exit 1 ;;
     *$'\n'*) echo "ERROR: passwords cannot contain newlines" >&2; exit 1 ;;
 esac
@@ -25,7 +25,7 @@ case "${ANONYMOUS_PULL:-0}" in
 esac
 if [[ -n "${PULL_PASSWORD:-}" ]]; then
     case "$PULL_PASSWORD" in
-        change-me-to-a-long-random-secret|change-me-to-another-long-random-secret|your-long-push-password|your-long-pull-password)
+        change-me-*|your-long-*|replace-with-*)
             echo "ERROR: PULL_PASSWORD is a published example password (use a long random secret)" >&2; exit 1 ;;
         *$'\n'*) echo "ERROR: passwords cannot contain newlines" >&2; exit 1 ;;
     esac

@@ -6,7 +6,8 @@
 #   src-dir    directory holding the Dockerfile (build context)
 #   repo-name  repository path on the registry, e.g. myapp
 #   tag        image tag, e.g. dirty-9cc8027 or 1.0.0
-#   platform   default linux/amd64
+#   platform   default linux/amd64; on an arm64 host pass linux/arm64 or the
+#              image cannot run locally
 set -euo pipefail
 
 src="${1:?src-dir required}"; name="${2:?repo-name required}"; tag="${3:?tag required}"

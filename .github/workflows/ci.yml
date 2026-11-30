@@ -61,6 +61,8 @@ jobs:
           }
           reject_passwords 'PUSH_PASSWORD is a published example password' change-me-to-a-long-random-secret test-pull-password
           reject_passwords 'PULL_PASSWORD is a published example password' test-push-password your-long-pull-password
+          reject_passwords 'PUSH_PASSWORD is a published example password' replace-with-a-long-random-push-password test-pull-password
+          reject_passwords 'PULL_PASSWORD is a published example password' test-push-password replace-with-a-long-random-pull-password
           reject_passwords 'PUSH_PASSWORD and PULL_PASSWORD must differ' test-push-password test-push-password
           docker pull alpine:3.20
           # Pull user: may log in, may not push. Use a repository that does not

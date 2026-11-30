@@ -94,12 +94,12 @@ Keep the port on loopback, set `REQUIRE_HTTPS=1`, and point a TLS-terminating pr
 
 ### Pull without a password (optional)
 
-Set `ANONYMOUS_PULL: "1"` to let anyone who can reach the port pull images with no credentials at all. You can then leave `PULL_PASSWORD` empty:
+Set `ANONYMOUS_PULL: "true"` to let anyone who can reach the port pull images with no credentials at all. You can then leave `PULL_PASSWORD` empty:
 
 ```yaml
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
-      ANONYMOUS_PULL: "1"
+      ANONYMOUS_PULL: "true"
 ```
 
 The publisher password still guards every write, and **the web page always requires a sign-in**. Turn this on only on a LAN or VPN: anyone who reaches the port can read every image you have.
@@ -188,13 +188,12 @@ A delete only removes references. Disk space is freed when you run garbage colle
 
 ```bash
 docker compose stop
-docker run --rm \
-  -v "$PWD/data:/data" \
-  registry:3 garbage-collect --delete-untagged /etc/distribution/config.yml
+docker compose run --rm --no-deps --entrypoint registry registreasy \
+  garbage-collect --delete-untagged /etc/distribution/config.yml
 docker compose start
 ```
 
-Add `--dry-run` after `garbage-collect` to see what would be removed first. The `registry:3` image carries a matching default config, so no checkout is needed.
+Add `--dry-run` after `garbage-collect` to see what would be removed first. This runs the registry bundled in the Registreasy image, with its own config and your `./data` folder, so nothing else is needed.
 
 ## Put HTTPS in front
 
@@ -228,7 +227,7 @@ Pass these as environment variables (`-e`, or `environment:` in Compose):
 | `PUSH_USERNAME` | `push` | Publisher username |
 | `PULL_PASSWORD` | **required** | Read-only password; optional when `ANONYMOUS_PULL=1` |
 | `PULL_USERNAME` | `pull` | Read-only username |
-| `ANONYMOUS_PULL` | `0` | Set to `1` to let anyone reach the port pull without credentials |
+| `ANONYMOUS_PULL` | `0` | Set to `true` to let anyone reach the port pull without credentials |
 | `REQUIRE_HTTPS` | `0` | Set to `1` to refuse plain HTTP from every address |
 | `SESSION_IDLE_SECONDS` | `1800` | Web sign-in ends after this much inactivity |
 | `SESSION_MAX_SECONDS` | `43200` | Web sign-in ends after this long, whatever the activity |
@@ -268,7 +267,7 @@ The security of the registry rests on the passwords, so use long random ones.
 - **Rate limits.** The `/api/` routes allow 10 requests per second per client (bursts of 20) and 30 per second overall. Sign-in allows 10 attempts per minute per client.
 - **Sessions.** Sessions live in memory, and only a hash of each session ID is stored. They end on sign-out, after the idle or maximum time, or when the container restarts. The cookie is `HttpOnly` and `SameSite=Strict`. Over HTTPS it is also `Secure` with a `__Host-` prefix.
 - **CSRF.** Sign-in, sign-out and delete requests must carry an `X-Registreasy-Action` header. From a browser they must also send an `Origin` that matches this host.
-- **Headers.** Every response sets a strict Content-Security-Policy, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. Responses over HTTPS also set HSTS. CORS is never allowed.
+- **Headers.** Every response from the web page and `/api/` sets a strict Content-Security-Policy, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`. Responses over HTTPS also set HSTS. CORS is never allowed. `/v2/` is the registry's own API for Docker clients and does not carry these headers.
 - **Backend isolation.** The internal registry listens only on loopback inside the container, and only Nginx can reach it.
 
 Two things to keep in mind:
@@ -283,14 +282,22 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | Route | What it does |
 | --- | --- |
 | `GET /` | Inventory page and sign-in form. The page is public but contains no data until you sign in. |
-| `POST /api/session` | Sign in with `{"username": "…", "password": "…"}`. Sets the session cookie. |
+| `POST /api/session` | Sign in with `{"username": "…", "password": "…"}`. Sets the session cookie. Needs the `X-Registreasy-Action: signin` header and an `Origin` matching the host, as in the example below. |
 | `GET /api/session` | Returns the current user, role and expiry times, or 401. |
 | `DELETE /api/session` | Signs out and ends the session on the server. |
 | `GET /api/inventory` | JSON list of repositories and tags. Needs a session or Basic auth. `can_delete` is true only for the publisher. |
 | `POST /api/delete` | Previews or deletes tagged manifests. Publisher only. |
 | `GET /healthz` | Health JSON, no auth needed. Returns 200 when healthy and 503 when degraded. |
 
-Scripts can use HTTP Basic auth on `/api/inventory` and `/api/delete`. Send credentials in the `Authorization` header only. Credentials in the URL are refused with HTTP 400.
+For example, to sign in from a script:
+
+```bash
+curl -c cookies.txt -H 'Origin: http://127.0.0.1:5000' -H 'X-Registreasy-Action: signin' \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"push","password":"..."}' http://127.0.0.1:5000/api/session
+```
+
+Scripts can use HTTP Basic auth on `/api/inventory` and `/api/delete`. Send credentials in the `Authorization` header only. Credentials in the query string (such as `?password=`) are refused with HTTP 400. A `user:pass@host` URL is turned into an `Authorization` header by curl and browsers, so the server cannot tell it apart.
 
 ### Delete from a script
 
@@ -321,7 +328,7 @@ Publishing a GitHub release tagged `vMAJOR.MINOR.PATCH` runs the integration tes
 | `v0.1.0` | `0.1.0`, `0.1`, `latest` |
 | `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
 | `v0.2.0-rc.1` (pre-release) | `0.2.0-rc.1` |
-| `v0.1.0-beta.1` (pre-release) | `0.1.0-beta.1` |
+| `v0.1.0-beta.2` (pre-release) | `0.1.0-beta.2` |
 
 A pre-release gets only its full version as an image tag, so it never moves `latest`
 or the `major.minor` tag. Install one by pinning its image in your compose file:
@@ -329,7 +336,7 @@ or the `major.minor` tag. Install one by pinning its image in your compose file:
 ```yaml
 services:
   registreasy:
-    image: ghcr.io/dellarb/registreasy:0.1.0-beta.1
+    image: ghcr.io/dellarb/registreasy:0.1.0-beta.2
 ```
 
 The release workflow fails without publishing if the tag is in any other format.
