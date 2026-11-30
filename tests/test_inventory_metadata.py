@@ -1,4 +1,4 @@
-"""Tests for manifest size and selected platform metadata."""
+"""Tests for inventory metadata and repository names."""
 import pathlib
 import sys
 import tempfile
@@ -7,6 +7,16 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import inventory
+
+
+class RepositoryNameTest(unittest.TestCase):
+    def test_distribution_repository_paths(self):
+        for name in ("team/my__app", "team/my---app", "a.b/c_d", "a" * 255):
+            with self.subTest(name=name):
+                self.assertTrue(inventory.valid_repo(name))
+        for name in ("../app", "team//app", "team/APP", "my___app", "my.-app", "a" * 256):
+            with self.subTest(name=name):
+                self.assertFalse(inventory.valid_repo(name))
 
 
 class ManifestMetadataTest(unittest.TestCase):

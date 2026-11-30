@@ -36,11 +36,32 @@ jobs:
           done
           PUSH_PASSWORD=test-push-password PULL_PASSWORD=test-pull-password \
             bash tests/smoke.sh http://127.0.0.1:15000
+          log_marker=registreasy-ci-query-secret
+          test "$(curl -sS -o /dev/null -w '%{http_code}' \
+            -e "https://example.test/?token=$log_marker" \
+            "http://127.0.0.1:15000/api/inventory?password=$log_marker")" = 400
+          logs="$(docker logs registreasy-ci 2>&1)"
+          grep -q '"GET /api/inventory HTTP/1.1" 400' <<<"$logs"
+          if [[ "$logs" == *"$log_marker"* ]]; then
+            echo "ERROR: query value leaked into container logs" >&2
+            exit 1
+          fi
           # The registry refuses to start without both passwords.
           if docker run --rm -e PUSH_PASSWORD=x registreasy:test; then
             echo "ERROR: started without PULL_PASSWORD" >&2
             exit 1
           fi
+          reject_passwords() {
+            local message="$1" output
+            if output=$(docker run --rm -e "PUSH_PASSWORD=$2" -e "PULL_PASSWORD=$3" registreasy:test 2>&1); then
+              echo "ERROR: started with unsafe passwords" >&2
+              exit 1
+            fi
+            grep -Fq "$message" <<<"$output"
+          }
+          reject_passwords 'PUSH_PASSWORD is a published example password' change-me-to-a-long-random-secret test-pull-password
+          reject_passwords 'PULL_PASSWORD is a published example password' test-push-password your-long-pull-password
+          reject_passwords 'PUSH_PASSWORD and PULL_PASSWORD must differ' test-push-password test-push-password
           docker pull alpine:3.20
           # Pull user: may log in, may not push. Use a repository that does not
           # exist yet: re-pushing a known image can "succeed" via HEAD checks alone.
@@ -52,13 +73,13 @@ jobs:
           fi
           docker logout localhost:15000
           # Publisher pushes, then the pull user pulls the same image.
-          docker tag alpine:3.20 localhost:15000/test/alpine:ci
+          docker tag alpine:3.20 localhost:15000/test/ci__alpine--image:ci
           printf '%s\n' test-push-password | docker login localhost:15000 -u push --password-stdin
-          docker push localhost:15000/test/alpine:ci
+          docker push localhost:15000/test/ci__alpine--image:ci
           docker logout localhost:15000
-          docker rmi localhost:15000/test/alpine:ci
+          docker rmi localhost:15000/test/ci__alpine--image:ci
           printf '%s\n' test-pull-password | docker login localhost:15000 -u pull --password-stdin
-          docker pull localhost:15000/test/alpine:ci
+          docker pull localhost:15000/test/ci__alpine--image:ci
           docker logout localhost:15000
           sleep 21  # inventory cache from the smoke test
           curl -fsS http://127.0.0.1:15000/healthz | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["status"]=="ok" and x["storage"]["writable"]'
@@ -68,7 +89,7 @@ jobs:
           import json, sys
           x = json.load(sys.stdin)
           assert x["can_delete"] is False
-          assert any(t["tag"] == "ci" and t["tag_updated_at"] for r in x["repositories"] if r["name"] == "test/alpine" for t in r["tags"]), x
+          assert any(t["tag"] == "ci" and t["tag_updated_at"] for r in x["repositories"] if r["name"] == "test/ci__alpine--image" for t in r["tags"]), x
           assert not any(r["name"] == "test/readonly-check" for r in x["repositories"]), x
           '
 
@@ -81,24 +102,32 @@ jobs:
             curl -sS -w '\n%{http_code}' -X POST -H 'Content-Type: application/json' \
               -H 'X-Registreasy-Action: delete' -d "$body" "$@" "http://127.0.0.1:15000/api/delete"
           }
+          repo=test/ci__alpine--image
+          target="\"repo\":\"$repo\",\"tag\":\"ci\""
+          publisher=(-u push:test-push-password)
           # Only the publisher may delete, and only with the action header.
-          test "$(api '{"repo":"test/alpine","tag":"ci"}' | tail -1)" = 401
-          test "$(api '{"repo":"test/alpine","tag":"ci"}' -u pull:test-pull-password | tail -1)" = 403
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -u push:test-push-password \
-            -H 'Content-Type: application/json' -d '{"repo":"test/alpine"}' http://127.0.0.1:15000/api/delete)" = 403
+          test "$(api "{$target}" | tail -1)" = 401
+          test "$(api "{$target}" -u pull:test-pull-password | tail -1)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "${publisher[@]}" \
+            -H 'Content-Type: application/json' -d "{$target}" http://127.0.0.1:15000/api/delete)" = 403
+          test "$(api "{$target}" "${publisher[@]}" | tail -1)" = 400
+          test "$(api "{$target,\"plan_id\":null}" "${publisher[@]}" | tail -1)" = 400
           # Preview, stale confirmation, then a real delete.
-          preview="$(api '{"repo":"test/alpine","tag":"ci","preview":true}' -u push:test-push-password)"
+          preview="$(api "{$target,\"preview\":true}" "${publisher[@]}")"
           test "$(tail -1 <<<"$preview")" = 200
           plan_id="$(head -n -1 <<<"$preview" | python3 -c 'import json,sys; x=json.load(sys.stdin); assert x["preview"] and not x["deleted"] and x["tags"]==["ci"]; print(x["plan_id"])')"
           stale="$(printf '0%.0s' {1..64})"
-          test "$(api "{\"repo\":\"test/alpine\",\"tag\":\"ci\",\"plan_id\":\"$stale\"}" -u push:test-push-password | tail -1)" = 409
-          test "$(api "{\"repo\":\"test/alpine\",\"tag\":\"ci\",\"plan_id\":\"$plan_id\"}" -u push:test-push-password | tail -1)" = 200
+          test "$(api "{$target,\"plan_id\":\"$stale\"}" "${publisher[@]}" | tail -1)" = 409
+          test "$(api "{$target,\"plan_id\":\"$plan_id\"}" "${publisher[@]}" | tail -1)" = 200
+          test "$(api "{$target,\"plan_id\":\"$plan_id\"}" "${publisher[@]}" | tail -1)" = 409
+          test "$(api "{\"repo\":\"$repo\",\"preview\":true}" "${publisher[@]}" | tail -1)" = 400
+          test -d ".ci-data/docker/registry/v2/repositories/$repo"
           sleep 1
           curl -fsS -u push:test-push-password http://127.0.0.1:15000/api/inventory | python3 -c '
           import json, sys
           x = json.load(sys.stdin)
           assert x["can_delete"] is True
-          assert not any(t["tag"] == "ci" for r in x["repositories"] if r["name"] == "test/alpine" for t in r["tags"]), x
+          assert not any(t["tag"] == "ci" for r in x["repositories"] if r["name"] == "test/ci__alpine--image" for t in r["tags"]), x
           '
 
       - name: Diagnostics

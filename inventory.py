@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Read-only registry inventory and health service. Only listens on loopback."""
+"""Registry inventory, deletion and health service. Only listens on loopback."""
 import datetime as dt
 import hashlib
 import json
 import os
 import pathlib
 import re
-import shutil
 import sys
 import threading
 import time
@@ -256,9 +255,11 @@ def call(method, path, accept="application/json"):
         return response.status, response.headers
 
 
-REPO_RE = re.compile(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*")
+REPO_COMPONENT = r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+REPO_RE = re.compile(rf"{REPO_COMPONENT}(?:/{REPO_COMPONENT})*")
 TAG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 DIGEST_RE = re.compile(r"sha256:[a-f0-9]{64}")
+PLAN_RE = re.compile(r"[a-f0-9]{64}")
 
 
 class LimitExceeded(ValueError):
@@ -288,11 +289,15 @@ def paged(path, key):
         last = items[-1]
 
 
+def valid_repo(repo):
+    return isinstance(repo, str) and len(repo) <= 255 and REPO_RE.fullmatch(repo) is not None
+
+
 def tag_updated(repo, tag):
     # Registry v2 filesystem tag-link mtime, NOT an authoritative push audit log.
-    if not re.fullmatch(r"[a-z0-9]+(?:[._/-][a-z0-9]+)*", repo):
+    if not valid_repo(repo):
         return None
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag):
+    if not TAG_RE.fullmatch(tag):
         return None
     link = DATA / "docker/registry/v2/repositories" / repo / "_manifests/tags" / tag / "current/link"
     try:
@@ -421,53 +426,21 @@ def tag_digests(repo, tags):
     return digests
 
 
-def repo_dir(repo):
-    root = (DATA / "docker/registry/v2/repositories").resolve()
-    path = (root / repo).resolve()
-    if path == root or root not in path.parents:
-        raise ValueError("invalid repository name")
-    return path
-
-
-def delete_empty_repo(repo, preview, expected_plan):
-    """Remove a tagless repository's leftover directory (the registry API cannot)."""
-    path = repo_dir(repo)
-    if not path.is_dir():
-        raise ValueError("repository not found")
-    if any(c.is_dir() and not c.name.startswith("_") for c in path.iterdir()):
-        raise ValueError("repository directory contains nested repositories")
-    plan_id = hashlib.sha256(json.dumps([repo, None, [], []]).encode()).hexdigest()
-    if expected_plan is not None and expected_plan != plan_id:
-        raise Conflict("registry changed since the preview; review the new plan and try again")
-    result = {"repository": repo, "scope": "repository", "tag": None, "tags": [], "digests": [],
-              "plan_id": plan_id, "preview": preview, "deleted": False, "empty": True}
-    if preview:
-        return result
-    try:
-        shutil.rmtree(path)
-    except OSError as exc:
-        raise ValueError(f"could not remove repository directory: {exc.strerror}")
-    result["deleted"] = True
-    invalidate_cache()
-    return result
-
-
 def delete_images(body):
-    """Delete a tag (and every tag sharing its manifest) or a whole repository.
+    """Delete a tag (and its aliases) or all tagged manifests in a repository.
 
     The registry removes manifests by digest, so a tag delete also removes any
     other tags on the same digest. `preview` returns the plan (with a `plan_id`)
-    without deleting. A confirmation may pass that `plan_id` back; if the
-    registry changed since the preview the delete is refused (Conflict).
+    without deleting. Confirmation requires a matching plan ID.
     Disk space is only reclaimed later by garbage collection.
     """
     repo = body.get("repo")
     tag = body.get("tag")
     preview = body.get("preview") is True
     expected_plan = body.get("plan_id")
-    if expected_plan is not None and (not isinstance(expected_plan, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_plan)):
-        raise ValueError("invalid plan_id")
-    if not isinstance(repo, str) or not REPO_RE.fullmatch(repo):
+    if not preview and (not isinstance(expected_plan, str) or not PLAN_RE.fullmatch(expected_plan)):
+        raise ValueError("confirmation requires a valid plan_id")
+    if not valid_repo(repo):
         raise ValueError("invalid repository name")
     if tag is not None and (not isinstance(tag, str) or not TAG_RE.fullmatch(tag)):
         raise ValueError("invalid tag")
@@ -477,16 +450,15 @@ def delete_images(body):
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
-        # Registry says unknown: a leftover directory may still be listed in the catalog.
         tags = []
-    if not tags:
+    if not tags or (tag is not None and tag not in tags):
+        if not preview:
+            raise Conflict("registry changed since the preview; review the new plan and try again")
         if tag is not None:
             raise ValueError("tag not found")
-        return delete_empty_repo(repo, preview, expected_plan)
+        raise ValueError("repository not found or has no tags to delete")
     digests = tag_digests(repo, tags)
     if tag is not None:
-        if tag not in digests:
-            raise ValueError("tag not found")
         target = digests[tag]
         removed_tags = sorted(t for t, d in digests.items() if d == target)
         remove_digests = [target]
@@ -496,7 +468,7 @@ def delete_images(body):
         remove_digests = sorted(set(digests.values()))
         scope = "repository"
     plan_id = hashlib.sha256(json.dumps([repo, tag, removed_tags, remove_digests]).encode()).hexdigest()
-    if expected_plan is not None and expected_plan != plan_id:
+    if not preview and expected_plan != plan_id:
         raise Conflict("registry changed since the preview; review the new plan and try again")
     result = {
         "repository": repo,
@@ -510,6 +482,7 @@ def delete_images(body):
     }
     if preview:
         return result
+    # shortcut: pushes can change tags during deletion. Coordinate writes if live deletes are needed.
     for digest in remove_digests:
         status, _ = call("DELETE", f"/v2/{encoded}/manifests/{digest}")
         if status not in (200, 202):
@@ -609,8 +582,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(status, "application/json; charset=utf-8", json.dumps(value, separators=(",", ":")).encode(), extra)
 
     def log_message(self, fmt, *args):
-        # The request line never carries secrets (query secrets are refused), but
-        # keep access logging to nginx, which already records every request.
+        # Nginx handles access logging without the query string.
         pass
 
     # --- authentication ---

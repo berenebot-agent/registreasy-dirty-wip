@@ -7,7 +7,16 @@ for var in PUSH_PASSWORD PULL_PASSWORD; do
         echo "ERROR: $var must be set and non-empty (use long random secrets)" >&2
         exit 1
     fi
+    case "${!var}" in
+        change-me-to-a-long-random-secret|change-me-to-another-long-random-secret|your-long-push-password|your-long-pull-password)
+            echo "ERROR: $var is a published example password (use a long random secret)" >&2
+            exit 1 ;;
+    esac
 done
+if [[ "$PUSH_PASSWORD" == "$PULL_PASSWORD" ]]; then
+    echo "ERROR: PUSH_PASSWORD and PULL_PASSWORD must differ" >&2
+    exit 1
+fi
 PUSH_USERNAME="${PUSH_USERNAME:-push}"
 PULL_USERNAME="${PULL_USERNAME:-pull}"
 case "${REQUIRE_HTTPS:-0}" in

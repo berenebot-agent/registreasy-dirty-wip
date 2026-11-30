@@ -45,9 +45,9 @@ If a deploy server is ever compromised, the password on it can't overwrite or de
 
 Open the registry's address in a browser to see every repository and tag, with image sizes, build dates and digests. Filter by name, and see at a glance whether the registry is healthy.
 
-### 4. Delete without fear
+### 4. Preview image deletes
 
-Every delete shows a preview first, and the server refuses it if anything changed since you looked. Free the disk space afterwards with one garbage-collection command.
+The inventory shows which tags and manifests a delete would affect before you confirm. Free the disk space afterwards with garbage collection.
 
 ### 5. Safe by default
 
@@ -55,13 +55,13 @@ Plain HTTP is accepted only from your LAN or VPN, sign-in attempts are rate limi
 
 ## Quick start
 
-You need Docker. Pick two long random passwords, then run one command:
+You need Docker. Generate two distinct passwords (for example, run `openssl rand -base64 24` twice), save them in your password manager, and set `PUSH_PASSWORD` and `PULL_PASSWORD` in your shell. The startup check rejects the published example passwords from older versions.
 
 ```bash
 docker run -d --name registreasy --restart unless-stopped \
   -p 127.0.0.1:5000:5000 \
-  -e PUSH_PASSWORD="$(openssl rand -base64 24)" \
-  -e PULL_PASSWORD="$(openssl rand -base64 24)" \
+  -e PUSH_PASSWORD="${PUSH_PASSWORD:?Set the publisher password}" \
+  -e PULL_PASSWORD="${PULL_PASSWORD:?Set the read-only password}" \
   -v registreasy-data:/data \
   ghcr.io/dellarb/registreasy:latest
 ```
@@ -72,9 +72,6 @@ That's the whole install. Check that it's up:
 curl http://127.0.0.1:5000/healthz
 ```
 
-> [!IMPORTANT]
-> The command above generates random passwords and doesn't show them, so you can't sign in later. For real use, choose your own and store them in a password manager. Replace each `$(openssl rand …)` with a password you've saved.
-
 The registry is now at `http://127.0.0.1:5000`, with images in the Docker volume `registreasy-data`. To keep them in a normal folder instead, use `-v "$PWD/data:/data"`.
 
 ### Make it reachable from other machines on your LAN
@@ -84,8 +81,8 @@ Publish the port on all interfaces. Plain HTTP only works from private addresses
 ```bash
 docker run -d --name registreasy --restart unless-stopped \
   -p 5000:5000 \
-  -e PUSH_PASSWORD='your-long-push-password' \
-  -e PULL_PASSWORD='your-long-pull-password' \
+  -e PUSH_PASSWORD="${PUSH_PASSWORD:?Set the publisher password}" \
+  -e PULL_PASSWORD="${PULL_PASSWORD:?Set the read-only password}" \
   -v registreasy-data:/data \
   ghcr.io/dellarb/registreasy:latest
 ```
@@ -100,14 +97,16 @@ If a reverse proxy already terminates TLS on the same machine, keep the port on 
 ```bash
 docker run -d --name registreasy --restart unless-stopped \
   -p 127.0.0.1:5000:5000 \
-  -e PUSH_PASSWORD='your-long-push-password' \
-  -e PULL_PASSWORD='your-long-pull-password' \
+  -e PUSH_PASSWORD="${PUSH_PASSWORD:?Set the publisher password}" \
+  -e PULL_PASSWORD="${PULL_PASSWORD:?Set the read-only password}" \
   -e REQUIRE_HTTPS=1 \
   -v /srv/registreasy:/data \
   ghcr.io/dellarb/registreasy:latest
 ```
 
 ### Docker Compose
+
+Set `PUSH_PASSWORD` and `PULL_PASSWORD` in your shell environment or in a private `.env` file beside the Compose file.
 
 ```yaml
 services:
@@ -117,8 +116,8 @@ services:
     ports:
       - "127.0.0.1:5000:5000"
     environment:
-      PUSH_PASSWORD: "your-long-push-password"
-      PULL_PASSWORD: "your-long-pull-password"
+      PUSH_PASSWORD: "${PUSH_PASSWORD:?Set the publisher password}"
+      PULL_PASSWORD: "${PULL_PASSWORD:?Set the read-only password}"
     volumes:
       - ./data:/data
 ```
@@ -193,9 +192,13 @@ The inventory is cached for up to 20 seconds and lists up to 2,000 repositories 
 
 ## Deleting images
 
-Sign in as `push`. Each repository has a **Delete repository** button and each tag has a **Delete** button. Both show what will be removed, then ask you to confirm.
+Sign in as `push`. Repositories with tags have a **Delete all tags** button, and each tag has a **Delete** button. Both show what will be removed, then ask you to confirm.
 
 Deleting a tag deletes its manifest. Any other tag that points at the same digest is removed with it, and the preview lists those tags.
+
+Pause pushes to the affected repository before opening the preview and resume them after the delete completes. The server checks the plan again at confirmation, but a push can still change tags while the plan is being checked or the delete is running.
+
+After the last tag is deleted, the tagless repository can still appear in the inventory. Its storage directory is left in place.
 
 ### Reclaim disk space
 
@@ -211,8 +214,6 @@ docker start registreasy
 ```
 
 Run this from a checkout of this repository, which provides `registry.yml`. If you mounted a folder instead of a volume, replace `registreasy-data` with that path. Add `--dry-run` after `garbage-collect` to see what would be removed first.
-
-If you delete a repository's last tag, the empty repository stays in the list. Use **Delete repository** to remove it.
 
 ## Put HTTPS in front
 
@@ -301,14 +302,14 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | `GET /api/session` | Returns the current user, role and expiry times, or 401. |
 | `DELETE /api/session` | Signs out and ends the session on the server. |
 | `GET /api/inventory` | JSON list of repositories and tags. Needs a session or Basic auth. `can_delete` is true only for the publisher. |
-| `POST /api/delete` | Deletes a tag or a whole repository. Publisher only. |
+| `POST /api/delete` | Previews or deletes tagged manifests. Publisher only. |
 | `GET /healthz` | Health JSON, no auth needed. Returns 200 when healthy and 503 when degraded. |
 
 Scripts can use HTTP Basic auth on `/api/inventory` and `/api/delete`. Send credentials in the `Authorization` header only. Credentials in the URL are refused with HTTP 400.
 
 ### Delete from a script
 
-Deletes take two steps: preview, then confirm with the returned `plan_id`. Leave out `tag` to delete the whole repository.
+Preview first, then confirm with the returned `plan_id`. A missing or malformed ID returns HTTP 400. A mismatch with the recomputed plan returns HTTP 409. Leave out `tag` to delete all tagged manifests in the repository. Pause pushes as described under [Deleting images](#deleting-images).
 
 ```bash
 # 1. Preview: shows the tags and manifests that would go, plus a plan_id
@@ -317,7 +318,7 @@ curl -u push:"$PUSH_PASSWORD" \
   -d '{"repo":"myapp","tag":"1.0.0","preview":true}' \
   https://registry.example.com/api/delete
 
-# 2. Delete: refused with HTTP 409 if anything changed since the preview
+# 2. Confirm the delete with the plan_id from the preview
 curl -u push:"$PUSH_PASSWORD" \
   -H 'Content-Type: application/json' -H 'X-Registreasy-Action: delete' \
   -d '{"repo":"myapp","tag":"1.0.0","plan_id":"<plan_id from step 1>"}' \
@@ -363,7 +364,8 @@ bash tests/run-tests.sh SessionStoreTest  # only tests whose id contains this te
 The smoke tests check a running registry over HTTP, including both accounts' permissions. They are safe to run against a live registry.
 
 ```bash
-export PUSH_PASSWORD=test-push PULL_PASSWORD=test-pull
+# Export the same passwords set for the registry under test.
+export PUSH_PASSWORD PULL_PASSWORD
 docker compose up -d --build
 SMOKE_ENDPOINT=http://127.0.0.1:5000 bash tests/run-tests.sh smoke
 ```
