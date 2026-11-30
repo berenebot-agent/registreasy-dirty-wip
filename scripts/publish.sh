@@ -4,7 +4,7 @@
 #
 # usage: scripts/publish.sh <src-dir> <repo-name> <tag> [platform]
 #   src-dir    directory holding the Dockerfile (build context)
-#   repo-name  repository path on the registry, e.g. tiller-router
+#   repo-name  repository path on the registry, e.g. myapp
 #   tag        image tag, e.g. dirty-9cc8027 or 1.0.0
 #   platform   default linux/amd64
 set -euo pipefail

@@ -66,6 +66,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=Registreasy
             org.opencontainers.image.description=Single-container Docker registry with read-only and publisher accounts on one endpoint
+            org.opencontainers.image.licenses=AGPL-3.0-only
 
       - uses: docker/build-push-action@v6
         with:
