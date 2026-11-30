@@ -1,80 +1,138 @@
+<div align="center">
+
+<img src="docs/assets/logo.svg" alt="Registreasy logo" width="96">
+
 # Registreasy
 
-A private Docker registry in one container. One port, two accounts: a **pull** account that can only read, and a **push** account that can also publish and delete. It comes with a small web page that lists your images.
+**A private Docker registry in a single container. One port, two passwords, nothing else to run.**
 
-Registreasy doesn't store images itself. It runs the upstream [CNCF Distribution](https://distribution.github.io/distribution/) registry (v3) behind [Nginx](https://nginx.org/), and adds account permissions, a web inventory, safe deletes and a health check.
+Registreasy gives you your own place to keep container images: build on one machine, push, and pull on any server you deploy to. It's one container with one data folder, no database and no extra services.
 
-> [!NOTE]
-> Registreasy is pre-1.0. Configuration and endpoints may still change between releases, so read the release notes before you upgrade.
+Give your build machine a **push** password and your servers a read-only **pull** password. Browse everything in a clean web page, and delete old images safely when you're done with them.
 
-## Features
+[Quick start](#quick-start) · [Web inventory](#web-inventory) · [HTTPS](#put-https-in-front) · [Configuration](#configuration) · [Security](#security)
 
-- **One container, one port, one data folder.** No database and no extra services.
-- **Two accounts, one endpoint.** `pull` can read. `push` can read, publish and delete. Any write from `pull` gets HTTP 403.
-- **Standard Docker workflow.** Works with `docker login`, `push`, `pull` and Compose. No custom auth protocol.
-- **Web inventory.** Browse repositories, tags, digests, image sizes and build dates, then sign in as `push` to delete.
-- **Safe deletes.** Every delete shows a preview first. It is refused if anything changed since that preview.
-- **Safe by default.** Plain HTTP is accepted only from LAN/VPN addresses, sign-in is rate limited, sessions are server-side and the CSRF checks are strict.
-- **Health endpoint.** `/healthz` checks that the registry responds and that storage is writable.
+**Pre-1.0** · Open source · Self-hosted
+
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+
+<img src="docs/assets/inventory.png" alt="The Registreasy web inventory, showing repositories, tags, image sizes, build dates and digests" width="900">
+
+</div>
+
+## What is Registreasy?
+
+Docker images have to live somewhere. Docker Hub works, but it rate limits pulls, and your private images sit on someone else's servers. Running the official registry yourself fixes that, but you then have to work out passwords, permissions, a way to see what's in it, and how to clean it up.
+
+Registreasy packages all of that into one container. Under the hood it runs the upstream [CNCF Distribution](https://distribution.github.io/distribution/) registry (v3) behind [Nginx](https://nginx.org/), and adds the parts you'd otherwise build yourself: account permissions, a web inventory, safe deletes and a health check.
+
+It works with plain `docker login`, `docker push`, `docker pull` and Compose. There is nothing special to install on your machines.
+
+## Why Registreasy?
+
+### 1. One container, one port, one folder
+
+Start it with a single `docker run`. Images are stored in one folder you mount at `/data`. Back that up and you've backed up everything.
+
+### 2. Two accounts that match how you really work
+
+- **`push`** can read, publish and delete. Use it on your build machine or in CI.
+- **`pull`** can only read. Use it on every server that deploys your images.
+
+If a deploy server is ever compromised, the password on it can't overwrite or delete your images. Any write attempt from `pull` gets HTTP 403.
+
+### 3. See what you have
+
+Open the registry's address in a browser to see every repository and tag, with image sizes, build dates and digests. Filter by name, and see at a glance whether the registry is healthy.
+
+### 4. Delete without fear
+
+Every delete shows a preview first, and the server refuses it if anything changed since you looked. Free the disk space afterwards with one garbage-collection command.
+
+### 5. Safe by default
+
+Plain HTTP is accepted only from your LAN or VPN, sign-in attempts are rate limited, web sessions are kept on the server and CSRF checks are strict. See [Security](#security).
 
 ## Quick start
 
-You need Docker with the Compose plugin.
+You need Docker. Pick two long random passwords, then run one command:
 
 ```bash
-git clone https://github.com/dellarb/registreasy.git
-cd registreasy
-cp .env.example .env
-chmod 600 .env
-# Edit .env and set PUSH_PASSWORD and PULL_PASSWORD to long random secrets,
-# for example the output of: openssl rand -base64 32
-docker compose up -d --build
+docker run -d --name registreasy --restart unless-stopped \
+  -p 127.0.0.1:5000:5000 \
+  -e PUSH_PASSWORD="$(openssl rand -base64 24)" \
+  -e PULL_PASSWORD="$(openssl rand -base64 24)" \
+  -v registreasy-data:/data \
+  ghcr.io/dellarb/registreasy:latest
 ```
 
-The registry is now listening on `http://127.0.0.1:5000`. Check it:
+That's the whole install. Check that it's up:
 
 ```bash
 curl http://127.0.0.1:5000/healthz
 ```
 
-Images are stored in `./data`. Back that folder up.
+> [!IMPORTANT]
+> The command above generates random passwords and doesn't show them, so you can't sign in later. For real use, choose your own and store them in a password manager. Replace each `$(openssl rand …)` with a password you've saved.
 
-### Use a prebuilt image instead
+The registry is now at `http://127.0.0.1:5000`, with images in the Docker volume `registreasy-data`. To keep them in a normal folder instead, use `-v "$PWD/data:/data"`.
 
-Each release is published to GitHub Container Registry for `linux/amd64` and `linux/arm64`. In `docker-compose.yml`, replace these two lines:
+### Make it reachable from other machines on your LAN
+
+Publish the port on all interfaces. Plain HTTP only works from private addresses (see [Security](#security)), so this stays closed to the internet:
+
+```bash
+docker run -d --name registreasy --restart unless-stopped \
+  -p 5000:5000 \
+  -e PUSH_PASSWORD='your-long-push-password' \
+  -e PULL_PASSWORD='your-long-pull-password' \
+  -v registreasy-data:/data \
+  ghcr.io/dellarb/registreasy:latest
+```
+
+> [!NOTE]
+> Docker treats `localhost` registries as secure, so `localhost:5000` works out of the box. A LAN address over plain HTTP needs the registry listed in Docker's `insecure-registries` setting. Over [HTTPS](#put-https-in-front) you don't need that.
+
+### Behind your own HTTPS domain
+
+If a reverse proxy already terminates TLS on the same machine, keep the port on loopback, set `REQUIRE_HTTPS=1`, and point the proxy at `http://127.0.0.1:5000`:
+
+```bash
+docker run -d --name registreasy --restart unless-stopped \
+  -p 127.0.0.1:5000:5000 \
+  -e PUSH_PASSWORD='your-long-push-password' \
+  -e PULL_PASSWORD='your-long-pull-password' \
+  -e REQUIRE_HTTPS=1 \
+  -v /srv/registreasy:/data \
+  ghcr.io/dellarb/registreasy:latest
+```
+
+### Docker Compose
 
 ```yaml
-    build: .
-    image: registreasy:local
+services:
+  registreasy:
+    image: ghcr.io/dellarb/registreasy:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      PUSH_PASSWORD: "your-long-push-password"
+      PULL_PASSWORD: "your-long-pull-password"
+    volumes:
+      - ./data:/data
 ```
 
-with:
+Images are published for `linux/amd64` and `linux/arm64`. Prefer a pinned version over `latest` in production, for example `ghcr.io/dellarb/registreasy:0.1`.
 
-```yaml
-    image: ghcr.io/dellarb/registreasy:0.1
+### Build it yourself
+
+```bash
+git clone https://github.com/dellarb/registreasy.git
+cd registreasy
+cp .env.example .env && chmod 600 .env   # then set PUSH_PASSWORD and PULL_PASSWORD
+docker compose up -d --build
 ```
-
-Then run `docker compose up -d`.
-
-## Put HTTPS in front
-
-Docker sends your password with every request, so other machines must reach the registry over HTTPS. Put any TLS-terminating reverse proxy in front of it (Caddy, Nginx Proxy Manager, Traefik, …) and point that proxy at the container:
-
-```
-registry.example.com  ->  http://registreasy:5000
-```
-
-The port is bound to `127.0.0.1` by default, so only that proxy can reach it.
-
-- **Proxy on the same host:** attach the proxy container to the Compose network. The network name depends on your Compose project name, so check it with `docker network ls`.
-
-  ```bash
-  docker network connect registreasy_default <proxy-container-name>
-  ```
-
-- **Proxy on another host:** set `BIND_ADDRESS` in `.env` to this server's LAN IP, and use a firewall so only the proxy can connect.
-
-If the registry is reachable from the internet, also read [Exposing it to the internet](#exposing-it-to-the-internet).
 
 ## Publish and pull images
 
@@ -102,8 +160,6 @@ services:
     restart: unless-stopped
 ```
 
-To update, run `docker compose pull && docker compose up -d`.
-
 Docker remembers one login per hostname, so a machine logged in as `pull` can't push. Log in as `push` on machines that publish. The `push` account can pull too.
 
 `scripts/publish.sh` is a helper for publishing from the registry host itself. It builds a Dockerfile, labels the image with the source Git revision, and pushes it as the publisher. Usage is in the comment at the top of the script.
@@ -114,9 +170,18 @@ There are no anonymous pulls. Docker only sends credentials reliably when the `/
 
 Open the root URL (for example `https://registry.example.com/`) and sign in with either account.
 
+<div align="center">
+<img src="docs/assets/signin.png" alt="The Registreasy sign-in page" width="420">
+</div>
+
 - The page lists each repository's tags grouped by manifest digest, with image size, build date and approximate last-update date. You can filter by repository or tag name.
 - Signed in as `pull`, the page is read-only. Signed in as `push`, it also shows **Delete** buttons.
+- It follows your system's light or dark setting.
 - Your password is sent once at sign-in and never stored by the page. The browser only keeps a session cookie that page scripts can't read.
+
+<div align="center">
+<img src="docs/assets/inventory-dark.png" alt="The Registreasy web inventory in dark mode" width="900">
+</div>
 
 What the columns mean:
 
@@ -134,24 +199,46 @@ Deleting a tag deletes its manifest. Any other tag that points at the same diges
 
 ### Reclaim disk space
 
-A delete only removes references. Disk space is freed when you run garbage collection. GC must not run while pushes can happen, so stop the registry first. Run these commands from the checkout folder:
+A delete only removes references. Disk space is freed when you run garbage collection. GC must not run while pushes can happen, so stop the registry first. With the Docker volume from the quick start:
 
 ```bash
-docker compose stop
+docker stop registreasy
 docker run --rm \
+  -v registreasy-data:/data \
   -v "$PWD/registry.yml:/etc/distribution/config.yml:ro" \
-  -v "$PWD/data:/data" \
   registry:3 garbage-collect --delete-untagged /etc/distribution/config.yml
-docker compose start
+docker start registreasy
 ```
 
-Add `--dry-run` after `garbage-collect` to see what would be removed first.
+Run this from a checkout of this repository, which provides `registry.yml`. If you mounted a folder instead of a volume, replace `registreasy-data` with that path. Add `--dry-run` after `garbage-collect` to see what would be removed first.
 
 If you delete a repository's last tag, the empty repository stays in the list. Use **Delete repository** to remove it.
 
+## Put HTTPS in front
+
+Docker sends your password with every request, so other machines must reach the registry over HTTPS. Put any TLS-terminating reverse proxy in front of it (Caddy, Nginx Proxy Manager, Traefik, …) and point that proxy at the container:
+
+```
+registry.example.com  ->  http://registreasy:5000
+```
+
+The port is bound to `127.0.0.1` in the examples above, so only a proxy on the same host can reach it.
+
+- **Proxy in Docker on the same host:** attach the proxy container to the registry's network and point it at `http://registreasy:5000`.
+
+  ```bash
+  docker network connect <network-name> <proxy-container-name>
+  ```
+
+  With Compose, the network is usually called `<project>_default`. Check with `docker network ls`.
+
+- **Proxy on another host:** publish the port on this server's LAN IP (for example `-p 192.168.1.10:5000:5000`), and use a firewall so only the proxy can connect.
+
+If the registry is reachable from the internet, also read [Exposing it to the internet](#exposing-it-to-the-internet).
+
 ## Configuration
 
-Set these in `.env`:
+Pass these as environment variables (`-e`, or `environment:` in Compose):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -159,13 +246,18 @@ Set these in `.env`:
 | `PUSH_USERNAME` | `push` | Publisher username |
 | `PULL_PASSWORD` | **required** | Read-only password |
 | `PULL_USERNAME` | `pull` | Read-only username |
-| `BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on |
-| `PORT` | `5000` | Host port |
 | `REQUIRE_HTTPS` | `0` | Set to `1` to refuse plain HTTP from every address |
 | `SESSION_IDLE_SECONDS` | `1800` | Web sign-in ends after this much inactivity |
 | `SESSION_MAX_SECONDS` | `43200` | Web sign-in ends after this long, whatever the activity |
 
 The container won't start unless both passwords are set. Usernames may contain letters, numbers, `.`, `_` and `-`, and the two must be different (case is ignored).
+
+With the Compose file in this repository, `BIND_ADDRESS` and `PORT` in `.env` choose the host address and port the container is published on.
+
+| Path in the container | What it holds |
+| --- | --- |
+| `/data` | All images and the registry's internal signing secret. Mount a volume or folder here, back it up and keep it private. |
+| port `5000` | The registry, the web inventory and `/healthz` |
 
 ## Security
 
@@ -179,7 +271,7 @@ The security of the registry rests on the two passwords, so use long random ones
 
 1. Put a TLS-terminating proxy in front and point it at `http://registreasy:5000`. The proxy must send `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy, Nginx Proxy Manager and Traefik do this by default.
 2. Set `REQUIRE_HTTPS=1`. This matters when Docker's userland proxy is in use (rootless Docker, some IPv6 or Docker Desktop setups). There, every client appears to come from Docker's private gateway address, so without this setting an internet client could use plain HTTP.
-3. Keep `BIND_ADDRESS=127.0.0.1`, or firewall the port, so only the proxy can reach the container.
+3. Keep the port bound to `127.0.0.1`, or firewall it, so only the proxy can reach the container.
 4. Watch the logs for `registreasy: authentication failed client=… user=…` lines. You can feed them to a tool such as fail2ban.
 
 ### What is enforced
@@ -195,8 +287,8 @@ The security of the registry rests on the two passwords, so use long random ones
 
 Two things to keep in mind:
 
-- Anyone with Docker admin access on the host can read the passwords by inspecting the container. Keep `.env` private and rotate the passwords if needed.
-- `./data` holds the images and the registry's internal signing secret. Back it up and keep it private.
+- Anyone with Docker admin access on the host can read the passwords by inspecting the container. Keep your passwords private and rotate them if needed.
+- `/data` holds the images and the registry's internal signing secret. Back it up and keep it private.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -234,6 +326,8 @@ curl -u push:"$PUSH_PASSWORD" \
 
 ## Releases
 
+Registreasy is pre-1.0, so configuration and endpoints may still change between releases. Read the release notes before you upgrade, and pin a version tag in production.
+
 Publishing a GitHub release tagged `vMAJOR.MINOR.PATCH` runs the integration tests, then pushes multi-arch images to `ghcr.io/dellarb/registreasy`:
 
 | Release | Image tags |
@@ -243,6 +337,8 @@ Publishing a GitHub release tagged `vMAJOR.MINOR.PATCH` runs the integration tes
 | `v0.2.0-rc.1` (pre-release) | `0.2.0-rc.1` |
 
 The release workflow fails without publishing if the tag is in any other format.
+
+To update: `docker pull ghcr.io/dellarb/registreasy:latest`, then remove and re-run the container with the same command. Your images stay in `/data`.
 
 ## Development
 
