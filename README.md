@@ -184,12 +184,16 @@ After the last tag is deleted, the tagless repository can still appear in the in
 
 ### Reclaim disk space
 
-A delete only removes references. Disk space is freed when you run garbage collection. GC must not run while pushes can happen, so stop the registry first. From the folder holding your compose file:
+A confirmed delete queues garbage collection. The registry briefly stops accepting connections, finishes requests already underway, stops, collects unused data, and starts again. A push interrupted between requests can fail and need to be retried. Pulls and other requests may also be interrupted while the registry is unavailable. If collection fails, it is retried; a pending collection survives container restarts. Untagged manifests are kept because multi-platform images can refer to them.
+
+Collection events are written to the container log (`docker compose logs registreasy`) and to syslog when `/dev/log` is available in the container. To forward container logs to host syslog, configure Docker's syslog logging driver for the service.
+
+To collect manually, stop the registry first. From the folder holding your compose file:
 
 ```bash
 docker compose stop
 docker compose run --rm --no-deps --entrypoint registry registreasy \
-  garbage-collect --delete-untagged /etc/distribution/config.yml
+  garbage-collect /etc/distribution/config.yml
 docker compose start
 ```
 

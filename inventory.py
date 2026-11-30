@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Registry inventory, deletion and health service. Only listens on loopback."""
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REGISTRY = "http://127.0.0.1:5001"
 DATA = pathlib.Path("/data")
+GC_LOCK = pathlib.Path("/run/registreasy/gc.lock")
 ASSETS = pathlib.Path(__file__).resolve().parent / "web"
 PAGE_SIZE = 100
 MAX_ITEMS = 2000
@@ -440,7 +442,7 @@ def delete_images(body):
     The registry removes manifests by digest, so a tag delete also removes any
     other tags on the same digest. `preview` returns the plan (with a `plan_id`)
     without deleting. Confirmation requires a matching plan ID.
-    Disk space is only reclaimed later by garbage collection.
+    Confirmed deletes queue garbage collection.
     """
     repo = body.get("repo")
     tag = body.get("tag")
@@ -490,11 +492,15 @@ def delete_images(body):
     }
     if preview:
         return result
-    # shortcut: pushes can change tags during deletion. Coordinate writes if live deletes are needed.
-    for digest in remove_digests:
-        status, _ = call("DELETE", f"/v2/{encoded}/manifests/{digest}")
-        if status not in (200, 202):
-            raise ValueError(f"registry refused delete of {digest} (HTTP {status})")
+    with GC_LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        # Persist before the first delete, including when a later delete fails.
+        (DATA / ".registreasy-gc-pending").touch()
+        # shortcut: pushes can change tags during deletion. Coordinate writes if live deletes are needed.
+        for digest in remove_digests:
+            status, _ = call("DELETE", f"/v2/{encoded}/manifests/{digest}")
+            if status not in (200, 202):
+                raise ValueError(f"registry refused delete of {digest} (HTTP {status})")
     result["deleted"] = True
     invalidate_cache()
     return result

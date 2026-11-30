@@ -108,6 +108,12 @@ inventory_pid=$!
 nginx -g 'daemon off;' &
 nginx_pid=$!
 
+gc_log() {
+    echo "registreasy-gc: $*" >&2
+    # A host syslog socket is optional; container logs are always available.
+    logger -t registreasy-gc -- "$*" 2>/dev/null || true
+}
+
 cleanup() {
     trap - EXIT INT TERM
     kill "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null || true
@@ -116,4 +122,40 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-wait -n "$registry_pid" "$nginx_pid" "$inventory_pid"
+
+# Nginx owns the only public listener. Graceful shutdown closes it immediately
+# and waits for requests already being proxied, including delete confirmations.
+while kill -0 "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null; do
+    if [[ -f /data/.registreasy-gc-pending ]]; then
+        gc_log 'delete queued collection; closing listener and draining requests'
+        kill -QUIT "$nginx_pid"
+        wait "$nginx_pid" || true
+        # A disconnected client can leave its inventory handler running.
+        exec 9>/run/registreasy/gc.lock
+        flock -x 9
+        gc_log 'requests drained; stopping registry'
+        kill -TERM "$registry_pid"
+        wait "$registry_pid" || true
+        gc_log 'registry stopped; starting garbage collection'
+        # Keep untagged manifests: multi-platform indexes can refer to them.
+        if registry garbage-collect /etc/distribution/config.yml; then
+            rm -f /data/.registreasy-gc-pending
+            gc_log 'garbage collection completed'
+        else
+            gc_log 'garbage collection failed; will retry after restart'
+        fi
+        registry serve /etc/distribution/config.yml &
+        registry_pid=$!
+        nginx -g 'daemon off;' &
+        nginx_pid=$!
+        flock -u 9
+        exec 9>&-
+        gc_log 'registry and listener restarting'
+        # Avoid a tight loop if collection repeatedly fails.
+        sleep 5
+    else
+        sleep 1
+    fi
+done
+echo 'ERROR: a service exited unexpectedly' >&2
+exit 1

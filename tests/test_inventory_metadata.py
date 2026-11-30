@@ -61,3 +61,37 @@ class RegistrySizeTest(unittest.TestCase):
     def test_unreadable_registry_is_unavailable(self):
         with mock.patch.object(inventory, "DATA", pathlib.Path("/data")), mock.patch.object(pathlib.Path, "exists", return_value=True), mock.patch.object(inventory.os, "walk", side_effect=OSError):
             self.assertIsNone(inventory.registry_size())
+
+
+class DeleteCollectionTest(unittest.TestCase):
+    def test_confirmed_delete_queues_collection_before_mutation(self):
+        digest = 'sha256:' + 'a' * 64
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
+                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
+                mock.patch.object(inventory, 'paged', return_value=['latest']), \
+                mock.patch.object(inventory, 'tag_digests', return_value={'latest': digest}):
+            preview = inventory.delete_images({'repo': 'example', 'tag': 'latest', 'preview': True})
+            marker = pathlib.Path(directory) / '.registreasy-gc-pending'
+            self.assertFalse(marker.exists())
+
+            def delete(*args):
+                self.assertTrue(marker.exists())
+                return 202, {}
+
+            with mock.patch.object(inventory, 'call', side_effect=delete):
+                result = inventory.delete_images({'repo': 'example', 'tag': 'latest', 'plan_id': preview['plan_id']})
+            self.assertTrue(result['deleted'])
+            self.assertTrue(marker.exists())
+
+    def test_failed_delete_leaves_collection_pending(self):
+        digest = 'sha256:' + 'b' * 64
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
+                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
+                mock.patch.object(inventory, 'paged', return_value=['latest']), \
+                mock.patch.object(inventory, 'tag_digests', return_value={'latest': digest}):
+            preview = inventory.delete_images({'repo': 'example', 'preview': True})
+            with mock.patch.object(inventory, 'call', return_value=(500, {})), self.assertRaises(ValueError):
+                inventory.delete_images({'repo': 'example', 'plan_id': preview['plan_id']})
+            self.assertTrue((pathlib.Path(directory) / '.registreasy-gc-pending').exists())

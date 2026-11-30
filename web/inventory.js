@@ -69,7 +69,7 @@ function describe(plan) {
     ? '\n\nThis manifest is also tagged: ' + tagList + '. Those tags will be removed too.' : '';
   return 'Delete ' + scope + '?\n\nRemoves manifest(s): ' + plan.digests.length + '.' + extra
     + '\nTags affected: ' + tagList
-    + '\n\nDisk space is freed only after garbage collection.';
+    + '\n\nGarbage collection will briefly interrupt registry access. Pushes may need to be retried.';
 }
 async function deleteFlow(repo, tag) {
   notice.classList.add('hidden');
