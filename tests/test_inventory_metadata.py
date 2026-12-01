@@ -29,11 +29,33 @@ class RepositoryNameTest(unittest.TestCase):
 
 class ManifestMetadataTest(unittest.TestCase):
     def test_size_for_selected_platform(self):
-        index = {"manifests": [{"digest": "sha256:child", "platform": {"os": "linux", "architecture": "amd64"}}]}
+        index = {"manifests": [
+            {"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+            {"digest": "sha256:child", "platform": {"os": "linux", "architecture": "amd64"}},
+            {"digest": "sha256:attestation", "platform": {"os": "unknown", "architecture": "unknown"}},
+        ]}
         manifest = {"config": {"digest": "sha256:config", "size": 10}, "layers": [{"size": 100}, {"size": 200}]}
         with mock.patch.object(inventory, "request", side_effect=[(index, {"Docker-Content-Digest": "sha256:index"}), (manifest, {}), ({"created": "date"}, {})]):
             result = inventory.tag_metadata("repo", "latest")
         self.assertEqual((result["digest"], result["size_bytes"], result["platform"], result["built_at"]), ("sha256:index", 310, "linux/amd64", "date"))
+        self.assertEqual(result["platforms"], ["linux/arm64/v8", "linux/amd64"])
+
+    def test_single_platform_from_config(self):
+        manifest = {"config": {"digest": "sha256:config", "size": 10}, "layers": []}
+        with mock.patch.object(inventory, "request", side_effect=[(manifest, {}), ({"os": "linux", "architecture": "arm64"}, {})]):
+            result = inventory.tag_metadata("repo", "tag")
+        self.assertEqual((result["platform"], result["platforms"]), ("linux/arm64", ["linux/arm64"]))
+
+    def test_arm_only_index(self):
+        index = {"manifests": [{"digest": "sha256:arm", "platform": {"os": "linux", "architecture": "arm64"}}]}
+        with mock.patch.object(inventory, "request", side_effect=[(index, {}), ({"config": {"size": 10}, "layers": []}, {})]):
+            result = inventory.tag_metadata("repo", "tag")
+        self.assertEqual((result["platform"], result["platforms"]), ("linux/arm64", ["linux/arm64"]))
+
+    def test_missing_platform_metadata(self):
+        manifest = {"config": {"size": 10}, "layers": []}
+        with mock.patch.object(inventory, "request", return_value=(manifest, {})):
+            self.assertEqual(inventory.tag_metadata("repo", "tag")["platforms"], [])
 
     def test_incomplete_sizes_are_unavailable(self):
         manifest = {"config": {"size": 10}, "layers": [{"size": 100}, {}]}

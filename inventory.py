@@ -322,8 +322,16 @@ def tag_metadata(repo, tag):
     digest = headers.get("Docker-Content-Digest")
     media_type = manifest.get("mediaType")
     platform = None
-    if "manifests" in manifest:
+    platforms = []
+    is_index = "manifests" in manifest
+    if is_index:
         choices = manifest.get("manifests") or []
+        for item in choices:
+            p = item.get("platform") or {}
+            if p.get("os") and p.get("architecture") and p["os"] != "unknown" and p["architecture"] != "unknown":
+                label = "/".join(str(p[key]) for key in ("os", "architecture", "variant") if p.get(key))
+                if label not in platforms:
+                    platforms.append(label)
         choice = next((v for v in choices if v.get("platform", {}).get("os") == "linux" and v.get("platform", {}).get("architecture") == "amd64"), None)
         choice = choice or next((v for v in choices if v.get("platform", {}).get("os") == "linux"), None)
         choice = choice or (choices[0] if choices else None)
@@ -337,6 +345,9 @@ def tag_metadata(repo, tag):
         try:
             config_data, _ = request(f"/v2/{encoded}/blobs/{urllib.parse.quote(config['digest'], safe=':')}")
             created = config_data.get("created") or created
+            if not is_index and config_data.get("os") and config_data.get("architecture"):
+                platform = "/".join(str(config_data[key]) for key in ("os", "architecture", "variant") if config_data.get(key))
+                platforms = [platform]
         except (OSError, ValueError):
             pass
     layers = manifest.get("layers")
@@ -344,11 +355,11 @@ def tag_metadata(repo, tag):
     size = sum(d["size"] for d in descriptors) if descriptors and all(
         isinstance(d, dict) and type(d.get("size")) is int and d["size"] >= 0 for d in descriptors
     ) else None
-    return {"digest": digest, "media_type": media_type, "built_at": created, "size_bytes": size, "platform": platform}
+    return {"digest": digest, "media_type": media_type, "built_at": created, "size_bytes": size, "platform": platform, "platforms": platforms}
 
 
 def tag_entry(repo, tag):
-    metadata = {"digest": None, "media_type": None, "built_at": None, "size_bytes": None, "platform": None}
+    metadata = {"digest": None, "media_type": None, "built_at": None, "size_bytes": None, "platform": None, "platforms": []}
     try:
         metadata = tag_metadata(repo, tag)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

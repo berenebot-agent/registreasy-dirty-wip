@@ -167,6 +167,7 @@ Open the root URL (for example `https://registry.example.com/`) and sign in with
 What the columns mean:
 
 - **Size** is the compressed size of the layers plus config for one platform. It is not the disk space the image uses on the server.
+- **Platforms** lists the operating systems and architectures advertised by the image. The size and build date refer to the platform shown under Size.
 - **Build date** comes from the image's OCI/Docker metadata. Some images don't have one.
 - **Updated** is the modification time of the tag's file on disk. It is only an approximation of when the tag was last pushed.
 

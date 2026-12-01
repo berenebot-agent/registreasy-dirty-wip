@@ -137,7 +137,7 @@ function render() {
       const table = el('table');
       const thead = el('thead');
       const titles = el('tr');
-      for (const title of ['Tag','Version','Tag updated¹','Image built²','Size³','Digest']) titles.append(el('th','',title));
+      for (const title of ['Tag','Version','Tag updated¹','Image built²','Size³','Platforms','Digest']) titles.append(el('th','',title));
       if (canDelete) titles.append(el('th','actions',''));
       thead.append(titles); table.append(thead);
       const tbody = el('tbody');
@@ -156,8 +156,9 @@ function render() {
         row.append(el('td',tag.tag_updated_at?'':'missing',formatted(tag.tag_updated_at)));
         row.append(el('td',tag.built_at?'':'missing',formatted(tag.built_at)));
         const size = el('td', tag.size_bytes == null ? 'missing' : '', sizeLabel(tag.size_bytes));
-        if (tag.platform) size.append(el('small', 'platform', tag.platform));
+        if (tag.platform) size.append(el('small', 'platform', 'For ' + tag.platform));
         row.append(size);
+        row.append(el('td', tag.platforms?.length ? '' : 'missing', tag.platforms?.join(', ') || 'Unavailable'));
         const digestCell = el('td');
         const digest = el('code','',tag.digest ? tag.digest.slice(0,23) + '…' : 'Unavailable');
         if (tag.digest) digest.title = tag.digest;
