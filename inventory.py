@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sys
 import threading
 import time
@@ -388,6 +389,11 @@ def inventory():
         error = None
         try:
             tags = paged("/v2/" + urllib.parse.quote(repo, safe="/") + "/tags/list", "tags")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                tags, error = [], "tags_unavailable"
+            else:
+                tags = []
         except LimitExceeded:
             raise
         except (OSError, ValueError):
@@ -447,6 +453,61 @@ def tag_digests(repo, tags):
     return digests
 
 
+def empty_repository_state(repo):
+    """Snapshot only this repository's metadata, never its nested repositories."""
+    root = DATA / "docker/registry/v2/repositories"
+    path = root
+    for component in repo.split("/"):
+        path = path / component
+        if path.is_symlink():
+            raise ValueError("repository storage contains a symlink")
+    if not path.is_dir() or repo not in paged("/v2/_catalog", "repositories"):
+        raise ValueError("repository not found")
+    uploads = path / "_uploads"
+    if uploads.is_symlink() or (uploads.exists() and any(uploads.iterdir())):
+        raise ValueError("repository has uploads in progress")
+    state = []
+    def fail(error):
+        raise error
+    for name in ("_manifests", "_layers", "_uploads"):
+        directory = path / name
+        if directory.is_symlink():
+            raise ValueError("repository storage contains a symlink")
+        if not directory.exists():
+            continue
+        stat = directory.stat()
+        state.append((name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        for current, dirs, files in os.walk(directory, onerror=fail):
+            for item in sorted(dirs + files):
+                entry = pathlib.Path(current) / item
+                if entry.is_symlink():
+                    raise ValueError("repository storage contains a symlink")
+                stat = entry.stat()
+                state.append((str(entry.relative_to(path)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    return path, sorted(state)
+
+
+def delete_empty_repository(repo, preview, expected_plan):
+    with GC_LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path, state = empty_repository_state(repo)
+        plan_id = hashlib.sha256(json.dumps([repo, state]).encode()).hexdigest()
+        if not preview and expected_plan != plan_id:
+            raise Conflict("registry changed since the preview; review the new plan and try again")
+        result = {"repository": repo, "scope": "empty_repository", "tag": None,
+                  "tags": [], "digests": [], "plan_id": plan_id, "preview": preview, "deleted": False}
+        if not preview:
+            # shortcut: pushes must be paused; the registry does not take this lock.
+            (DATA / ".registreasy-gc-pending").touch()
+            for name in ("_manifests", "_layers", "_uploads"):
+                directory = path / name
+                if directory.exists():
+                    shutil.rmtree(directory)
+            result["deleted"] = True
+            invalidate_cache()
+        return result
+
+
 def delete_images(body):
     """Delete a tag (and its aliases) or all tagged manifests in a repository.
 
@@ -472,6 +533,8 @@ def delete_images(body):
         if exc.code != 404:
             raise
         tags = []
+    if not tags and tag is None:
+        return delete_empty_repository(repo, preview, expected_plan)
     if not tags or (tag is not None and tag not in tags):
         if not preview:
             raise Conflict("registry changed since the preview; review the new plan and try again")

@@ -61,6 +61,7 @@ function showToast(message, isError) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
 }
 function describe(plan) {
+  if (plan.scope === 'empty_repository') return 'Delete empty repository ' + plan.repository + '?\n\nIts untagged manifests and repository metadata will be removed. Pause pushes until deletion completes. Garbage collection will briefly interrupt registry access.';
   const tagList = plan.tags.join(', ');
   const scope = plan.scope === 'repository'
     ? 'all tags in ' + plan.repository
@@ -79,7 +80,7 @@ async function deleteFlow(repo, tag) {
     if (!window.confirm(describe(plan))) return;
     const done = await callDelete({ ...body, plan_id: plan.plan_id });
     await load();
-    const target = done.scope === 'repository' ? 'the selected manifests in ' + done.repository : done.repository + ':' + done.tag;
+    const target = done.scope === 'empty_repository' ? 'repository ' + done.repository : done.scope === 'repository' ? 'the selected manifests in ' + done.repository : done.repository + ':' + done.tag;
     if (session && inventory) showToast('Deleted ' + target + '.', false);
   } catch (error) {
     if (session) showToast('Delete failed: ' + error.message, true);
@@ -130,6 +131,7 @@ function render() {
     const actions = el('div','repo-actions');
     actions.append(el('div','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
     if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null)));
+    if (canDelete && !repo.tags.length && !repo.error) actions.append(button('Delete repository', 'danger', () => deleteFlow(repo.name, null)));
     head.append(el('div','repo-title',repo.name), actions);
     card.append(head);
     if (tags.length) {

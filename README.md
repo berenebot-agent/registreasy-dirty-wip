@@ -181,7 +181,7 @@ Deleting a tag deletes its manifest. Any other tag that points at the same diges
 
 Pause pushes to the affected repository before opening the preview and resume them after the delete completes. The server checks the plan again at confirmation, but a push can still change tags while the plan is being checked or the delete is running.
 
-After the last tag is deleted, the tagless repository can still appear in the inventory. Its storage directory is left in place.
+After the last tag is deleted, the tagless repository can still appear in the inventory. Use **Delete repository** to remove its repository metadata, including any untagged manifests. Nested repositories are preserved. Pause pushes to the affected repository before previewing and until deletion completes; an in-progress upload prevents deletion.
 
 ### Reclaim disk space
 
@@ -306,7 +306,7 @@ Scripts can use HTTP Basic auth on `/api/inventory` and `/api/delete`. Send cred
 
 ### Delete from a script
 
-Preview first, then confirm with the returned `plan_id`. A missing or malformed ID returns HTTP 400. A mismatch with the recomputed plan returns HTTP 409. Leave out `tag` to delete all tagged manifests in the repository. Pause pushes as described under [Deleting images](#deleting-images).
+Preview first, then confirm with the returned `plan_id`. A missing or malformed ID returns HTTP 400. A mismatch with the recomputed plan returns HTTP 409. Leave out `tag` to delete all tagged manifests in the repository, or its metadata if it has no tags. Pause pushes as described under [Deleting images](#deleting-images).
 
 ```bash
 # 1. Preview: shows the tags and manifests that would go, plus a plan_id
