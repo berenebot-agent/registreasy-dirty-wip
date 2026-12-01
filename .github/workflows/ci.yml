@@ -5,6 +5,11 @@ on:
   pull_request:
   # Reused by release.yml so images are only published after these tests pass.
   workflow_call:
+    inputs:
+      ref:
+        description: "Ref to test before publication"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,6 +20,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
       - name: Session and sign-in unit tests
         run: python3 -m unittest discover -s tests -v
       - name: Build single-container registry
