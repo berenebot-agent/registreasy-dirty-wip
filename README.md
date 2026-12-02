@@ -1,15 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.png">
-  <img src="docs/assets/readme-banner.png" alt="Registreasy — Push it. Stack it. Pull it.">
-</picture>
-
-# Registreasy
-
-**A self-hosted Docker image registry. One container, two simple accounts.**
-
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+<img src="docs/assets/readme-banner-2.png" alt="Registreasy — self-hosted Docker image registry with push and pull users">
 
 </div>
 
