@@ -18,6 +18,7 @@
   <div class="brand"><picture class="mark" aria-hidden="true"><source srcset="/reggie-dark.svg" media="(prefers-color-scheme: dark)"><img src="/reggie-light.svg" alt=""></picture><div><strong>Registreasy</strong><small>Container image registry</small></div></div>
   <div class="header-right">
     <div class="status"><span id="status-dot" class="dot loading"></span><span id="status-text">Checking health…</span></div>
+    <button id="refresh" type="button" class="hidden">↻ Refresh</button>
     <button id="settings" type="button" class="ghost hidden">Settings</button>
     <button id="signout" type="button" class="ghost hidden">Sign out</button>
   </div>
@@ -40,11 +41,10 @@
 </section>
 
 <section id="app" class="hidden">
-<div class="heading"><div><h1>Repositories</h1><p id="app-sub">Images and version history.</p></div><button id="refresh" type="button">↻ Refresh</button></div>
 <section class="stats" aria-label="Registry statistics">
   <div class="stat"><small>Repositories</small><strong id="repo-count">—</strong></div>
   <div class="stat"><small>Tags</small><strong id="tag-count">—</strong></div>
-  <div class="stat"><small>Registry size</small><strong id="registry-size" aria-live="polite">—</strong><button id="measure-size" class="ghost" type="button">Measure</button></div>
+  <div class="stat"><small>Registry size</small><strong id="registry-size" aria-live="polite">—</strong></div>
   <div class="stat"><small>Last checked</small><strong id="last-checked" class="time">—</strong></div>
 </section>
 <dialog id="maintenance" class="maintenance" aria-labelledby="settings-title">

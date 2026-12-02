@@ -3,7 +3,6 @@ const list = document.querySelector('#repositories');
 const notice = document.querySelector('#notice');
 const filter = document.querySelector('#filter');
 const refresh = document.querySelector('#refresh');
-const measureSize = document.querySelector('#measure-size');
 const registrySize = document.querySelector('#registry-size');
 const maintenance = document.querySelector('#maintenance');
 const settings = document.querySelector('#settings');
@@ -293,7 +292,6 @@ async function getHealth() {
 function applyInventory() {
   document.querySelector('#repo-count').textContent=inventory.repository_count;
   document.querySelector('#tag-count').textContent=inventory.tag_count;
-  if (!measureSize.disabled && inventory.size_bytes != null) registrySize.textContent = sizeLabel(inventory.size_bytes);
   document.querySelector('#last-checked').textContent=formatted(inventory.generated_at);
   render();
 }
@@ -336,6 +334,7 @@ function showSignin(message) {
   deleteResult.classList.add('hidden');
   list.replaceChildren();
   app.classList.add('hidden');
+  refresh.classList.add('hidden');
   signout.classList.add('hidden');
   settings.classList.add('hidden');
   signin.classList.remove('hidden');
@@ -345,11 +344,10 @@ function showSignin(message) {
 function showApp() {
   signin.classList.add('hidden');
   app.classList.remove('hidden');
+  refresh.classList.remove('hidden');
   signout.classList.remove('hidden');
   settings.classList.toggle('hidden', !session?.can_delete);
-  document.querySelector('#app-sub').textContent = session && session.can_delete
-    ? 'Publisher access: you can delete tagged images.'
-    : 'Read-only access: browse and pull images.';
+  measureRegistrySize();
 }
 signinForm.addEventListener('submit', async event => {
   event.preventDefault();
@@ -386,9 +384,8 @@ signout.addEventListener('click', async () => {
 });
 filter.addEventListener('input',render);
 refresh.addEventListener('click',load);
-measureSize.addEventListener('click', async () => {
+async function measureRegistrySize() {
   const currentSession = session;
-  measureSize.disabled = true;
   registrySize.textContent = 'Measuring…';
   try {
     const response = await api('/api/registry-size');
@@ -400,10 +397,8 @@ measureSize.addEventListener('click', async () => {
     if (session === currentSession) registrySize.textContent = sizeLabel(size_bytes);
   } catch (error) {
     if (session === currentSession) registrySize.textContent = error.message;
-  } finally {
-    measureSize.disabled = false;
   }
-});
+}
 // Resume an existing session (e.g. after a reload) without asking again.
 async function start() {
   getHealth();

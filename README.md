@@ -71,7 +71,7 @@ Open the web inventory http://[yourhost]:5000 and sign in. The pull account prov
 
 Pause pushes to the affected repository **before previewing**. Wait for any in-flight pushes to finish and resume only after the result appears. Confirmation checks tags and dependencies again. Aliases share one manifest, so use **Delete all tags** to remove them together. Retained manifests protect their dependencies. After a partial or unknown result, review a fresh preview before retrying.
 
-Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. Use **Measure** in the registry-size card to refresh the on-disk total independently of the tag list.
+Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
 <div align="center">
 
