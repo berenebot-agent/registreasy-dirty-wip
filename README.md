@@ -11,7 +11,6 @@
 - **One container, one port, one data folder.** Back up `./data` and keep your deployment configuration and credentials with it.
 - **Simple users that match how you work.** Two accounts, and exactly that much.
 - **See what you have.** A web page lists every repository and tag, and previews deletes before you confirm.
-- **Safe by default.** Plain HTTP only from your LAN or VPN, rate-limited sign-in.
 
 | Account | Can do |
 | --- | --- |
