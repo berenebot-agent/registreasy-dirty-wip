@@ -101,11 +101,12 @@ def snapshot():
 
 
 def metrics_provider():
-    return snapshot()[0]
+    # The SDK leaves consent levels to the app: usage data goes out only at level 2.
+    return snapshot()[0] if read_level() == 2 else {}
 
 
 def errors_provider():
-    return snapshot()[1]
+    return snapshot()[1] if read_level() == 2 else {}
 
 
 def version():

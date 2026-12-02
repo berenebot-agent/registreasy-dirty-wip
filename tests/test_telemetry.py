@@ -54,6 +54,15 @@ class TelemetryTest(unittest.TestCase):
             telemetry.set_consent({"level": 0})
         self.assertEqual(self.client.consents, [(0, 0)])
 
+    def test_providers_send_usage_only_at_level_two(self):
+        telemetry.count("delete_refused")
+        for level, sent in ((None, False), (0, False), (1, False), (2, True)):
+            with self.subTest(level=level):
+                if level is not None:
+                    telemetry.set_consent({"level": level})
+                self.assertEqual(bool(telemetry.metrics_provider()), sent)
+                self.assertEqual(bool(telemetry.errors_provider()), sent)
+
     def test_do_not_track_overrides_stored_consent(self):
         telemetry.set_consent({"level": 2})
         with mock.patch.dict(telemetry.os.environ, {"DO_NOT_TRACK": "true"}):
