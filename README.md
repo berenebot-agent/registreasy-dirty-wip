@@ -27,7 +27,7 @@ Built on the [CNCF Distribution](https://distribution.github.io/distribution/) r
 ```yaml
 services:
   registreasy:
-    image: ghcr.io/dellarb/registreasy:0.1.0-beta.3
+    image: ghcr.io/dellarb/registreasy:latest
     restart: unless-stopped
     ports:
       - "127.0.0.1:5000:5000"
