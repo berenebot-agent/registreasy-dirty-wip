@@ -15,15 +15,8 @@ case "${REQUIRE_HTTPS:-0}" in
     0|false|no|"") REQUIRE_HTTPS=0 ;;
     *) echo "ERROR: REQUIRE_HTTPS must be 0 or 1" >&2; exit 1 ;;
 esac
-# ANONYMOUS_PULL=1 lets anyone who can reach the port read images without
-# credentials. The publisher account still guards every write, and the web
-# page always requires a sign-in. The pull account is optional in that mode.
-case "${ANONYMOUS_PULL:-0}" in
-    1|true|yes) ANONYMOUS_PULL=1 ;;
-    0|false|no|"") ANONYMOUS_PULL=0 ;;
-    *) echo "ERROR: ANONYMOUS_PULL must be 0 or 1" >&2; exit 1 ;;
-esac
 if [[ -n "${PULL_PASSWORD:-}" ]]; then
+    PULL_AUTH_REQUIRED=1
     case "$PULL_PASSWORD" in
         change-me-*|your-long-*|replace-with-*)
             echo "ERROR: PULL_PASSWORD is a published example password (use a long random secret)" >&2; exit 1 ;;
@@ -33,10 +26,8 @@ if [[ -n "${PULL_PASSWORD:-}" ]]; then
         echo "ERROR: PUSH_PASSWORD and PULL_PASSWORD must differ" >&2
         exit 1
     fi
-elif [[ "$ANONYMOUS_PULL" == 0 ]]; then
-    echo "ERROR: PULL_PASSWORD must be set and non-empty (use long random secrets)." >&2
-    echo "       Set ANONYMOUS_PULL=1 to allow pulls without a password instead." >&2
-    exit 1
+else
+    PULL_AUTH_REQUIRED=0
 fi
 
 for username in "$PUSH_USERNAME" "$PULL_USERNAME"; do
@@ -57,9 +48,8 @@ chmod 0750 /run/registreasy
 
 # Use stdin to avoid leaking plaintext passwords through process arguments.
 # push.htpasswd identifies the publisher; users.htpasswd (every account that
-# may authenticate) guards /v2/ writes. With ANONYMOUS_PULL=1 and no pull
-# password, users.htpasswd holds only the publisher: it is still consulted for
-# writes and web sign-in, while /v2/ reads skip the challenge entirely.
+# may authenticate) guards /v2/ writes. Without a pull password, it holds only
+# the publisher and unauthenticated /v2/ reads skip the challenge entirely.
 printf '%s\n' "$PUSH_PASSWORD" | htpasswd -niB -C 10 "$PUSH_USERNAME" > /run/registreasy/push.htpasswd
 : > /run/registreasy/users.htpasswd
 if [[ -n "${PULL_PASSWORD:-}" ]]; then
@@ -80,10 +70,10 @@ map \$remote_user \$registreasy_role {
 map \$server_port \$registreasy_require_https {
     default $REQUIRE_HTTPS;
 }
-# ANONYMOUS_PULL=1 accepts unauthenticated reads on /v2/ and skips the
-# Basic-auth challenge for them; writes always challenge and check the publisher.
-map \$server_port \$registreasy_anonymous_pull {
-    default $ANONYMOUS_PULL;
+# Without a pull password, unauthenticated reads on /v2/ skip the Basic-auth
+# challenge; writes always challenge and check the publisher.
+map \$server_port \$registreasy_pull_auth_required {
+    default $PULL_AUTH_REQUIRED;
 }
 NGINX_USERS
 chmod 0644 /etc/nginx/registreasy-users.conf

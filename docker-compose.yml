@@ -11,13 +11,8 @@ services:
       PUSH_USERNAME: ${PUSH_USERNAME:-push}
       PUSH_PASSWORD: ${PUSH_PASSWORD:?PUSH_PASSWORD must be set in .env}
       PULL_USERNAME: ${PULL_USERNAME:-pull}
-      # Required unless ANONYMOUS_PULL is 1, where leaving it empty means no
-      # read-only account exists and pulls need no credentials at all.
+      # Leave empty for anonymous pulls; set a password to require pull sign-in.
       PULL_PASSWORD: ${PULL_PASSWORD:-}
-      # Set to 1 to let anyone who can reach the port pull without a password.
-      # The publisher account still guards every write, and the web page always
-      # needs a sign-in.
-      ANONYMOUS_PULL: ${ANONYMOUS_PULL:-0}
       # Set to 1 when exposed to the internet (see docs/security.md).
       REQUIRE_HTTPS: ${REQUIRE_HTTPS:-0}
       TRUSTED_PROXY: ${TRUSTED_PROXY:-}

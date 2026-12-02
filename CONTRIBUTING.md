@@ -46,7 +46,7 @@ bash tests/run-tests.sh                   # unit tests, no container needed
 bash tests/run-tests.sh SessionStoreTest  # only tests whose id contains this text
 ```
 
-Against a registry running with `ANONYMOUS_PULL=1`, set `ANONYMOUS_PULL=1` for the smoke tests too and leave `PULL_PASSWORD` unset. The runner writes full results to `tests/.test-runs/latest/`; use `--last` to reprint the summary and `--full <test>` for one test's log. If you change the runner itself, run `bash tests/harness/verify-runner.sh` first (see `tests/harness/README.md`). CI runs the unit tests, builds the image, and tests real `docker login`, push, pull and delete for both accounts.
+Against a registry with anonymous pulls, leave `PULL_PASSWORD` unset for the smoke tests. The runner writes full results to `tests/.test-runs/latest/`; use `--last` to reprint the summary and `--full <test>` for one test's log. If you change the runner itself, run `bash tests/harness/verify-runner.sh` first (see `tests/harness/README.md`). CI runs the unit tests, builds the image, and tests protected and anonymous pulls along with push and delete permissions.
 
 ## Guidelines
 

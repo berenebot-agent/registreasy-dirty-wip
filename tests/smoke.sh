@@ -7,20 +7,13 @@ endpoint="${endpoint%/}"
 push_user="${PUSH_USERNAME:-push}"
 pull_user="${PULL_USERNAME:-pull}"
 : "${PUSH_PASSWORD:?Set PUSH_PASSWORD when running smoke tests}"
-# ANONYMOUS_PULL=1 registries may run without a pull account, and then a pull
-# password need not be configured; the pull checks are skipped in that case.
-anonymous_pull="${ANONYMOUS_PULL:-0}"
-case "$anonymous_pull" in
-    1|true|yes) anonymous_pull=1 ;;
-    *) anonymous_pull=0 ;;
-esac
+# Without a pull password, /v2/ reads are anonymous and pull-account checks
+# are skipped. Writes and web sign-in still require the publisher account.
 has_pull=0
 if [[ -n "${PULL_PASSWORD:-}" ]]; then
     has_pull=1
-elif [[ "$anonymous_pull" == 0 ]]; then
-    echo "Set PULL_PASSWORD when running smoke tests against a registry that has a pull account." >&2
-    exit 1
 fi
+anonymous_pull=$((1 - has_pull))
 push=(-u "$push_user:$PUSH_PASSWORD")
 pull=()
 [[ "$has_pull" == 1 ]] && pull=(-u "$pull_user:$PULL_PASSWORD")
@@ -83,23 +76,23 @@ delete_api() {
 
 # --- Reads on /v2/ ------------------------------------------------------------
 if [[ "$anonymous_pull" == 1 ]]; then
-    expect 200 "$(request GET /v2/)" "anonymous read allowed when ANONYMOUS_PULL=1"
-    expect 200 "$(request HEAD /v2/ --head)" "anonymous HEAD allowed when ANONYMOUS_PULL=1"
+    expect 200 "$(request GET /v2/)" "anonymous read allowed without PULL_PASSWORD"
+    expect 200 "$(request HEAD /v2/ --head)" "anonymous HEAD allowed without PULL_PASSWORD"
     # No challenge is sent, so Docker pulls anonymously rather than with stale
     # credentials; a client that still sends the publisher's is not refused.
     expect 200 "$(request GET /v2/ "${push[@]}")" "publisher can read"
     anon_headers="$(curl -sS --max-time 15 --dump-header - --output /dev/null "$endpoint/v2/" 2>/dev/null)"
     if grep -qi '^www-authenticate:' <<<"$anon_headers"; then
-        record FAIL "reads are not challenged under ANONYMOUS_PULL=1" \
+        record FAIL "reads are not challenged without PULL_PASSWORD" \
             "$(smoke_where "$LINENO"): unexpected WWW-Authenticate on an anonymous read"
         note "headers: $(tr -d '\r' <<<"$anon_headers" | tr '\n' '|')"
         smoke_die
     fi
-    echo "PASS: reads are not challenged under ANONYMOUS_PULL=1"
-    record PASS "reads are not challenged under ANONYMOUS_PULL=1"
+    echo "PASS: reads are not challenged without PULL_PASSWORD"
+    record PASS "reads are not challenged without PULL_PASSWORD"
     # A GET is not challenged, so whatever password a client sends is ignored;
     # the write below is where a wrong password must still fail.
-    expect 200 "$(request GET /v2/ -u "$push_user:incorrect")" "read ignores credentials when anonymous pulls are on"
+    expect 200 "$(request GET /v2/ -u "$push_user:incorrect")" "read ignores credentials when PULL_PASSWORD is unset"
     expect 401 "$(request POST /v2/smoke/blobs/uploads/ -u "$push_user:incorrect")" "incorrect publisher password cannot start an upload"
 else
     expect 401 "$(request GET /v2/)" "anonymous read challenged"
@@ -124,7 +117,7 @@ expect 401 "$(request POST /v2/smoke/blobs/uploads/ -u "$push_user:incorrect")" 
 
 expect 200 "$(request GET /)" "inventory page is public"
 expect 200 "$(request GET /healthz)" "health is public"
-# Browsing always needs a password, whatever ANONYMOUS_PULL is set to.
+# Browsing always needs a password, regardless of pull configuration.
 expect 401 "$(request GET /api/inventory)" "inventory API needs credentials"
 expect 401 "$(request GET /api/inventory -H "X-Forwarded-For: $scratch_ip")" "inventory API never allows anonymous reads"
 if [[ "$has_pull" == 1 ]]; then
@@ -152,7 +145,7 @@ signin() {  # signin <user> <password> [curl args...] -> HTTP status; headers in
 cookie_of() { awk 'tolower($1) == "set-cookie:" { sub(/\r$/, ""); split($2, kv, ";"); print kv[1] }' "$workdir/headers"; }
 
 # The read-only session checks use the pull account when one exists. Without
-# one (ANONYMOUS_PULL=1 and no pull password) the publisher is the only account
+# one (no PULL_PASSWORD) the publisher is the only account
 # that can sign in, so those checks run against it and skip the pull-only ones.
 if [[ "$has_pull" == 1 ]]; then
     reader_user="$pull_user"; reader_password="$PULL_PASSWORD"

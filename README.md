@@ -8,14 +8,18 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
-<img src="docs/assets/inventory.png" alt="The Registreasy web inventory, showing repositories, tags, sizes and build dates" width="900">
-
 </div>
 
 | | Account | Can do |
 | --- | --- | --- |
 | 🔑 | **Push user** | Read, publish and delete images |
 | 👀 | **Pull user** | Read images only. Optional: skip it and allow unauthenticated pulls |
+
+<div align="center">
+
+<img src="docs/assets/inventory.png" alt="The Registreasy web inventory, showing repositories, tags, sizes and build dates" width="900">
+
+</div>
 
 ## Why Registreasy?
 
@@ -39,7 +43,7 @@ services:
       - "127.0.0.1:5000:5000"
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
-      PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # optional with ANONYMOUS_PULL
+      PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit for anonymous pulls
     volumes:
       - ./data:/data
 ```
@@ -61,7 +65,7 @@ docker login registry.example.com -u push
 docker tag myapp registry.example.com/myapp:1.0.0
 docker push registry.example.com/myapp:1.0.0
 
-# Deploy machine: pull user (or no login if anonymous pulls are on)
+# Deploy machine: pull user (omit docker login when PULL_PASSWORD is unset)
 docker login registry.example.com -u pull
 docker pull registry.example.com/myapp:1.0.0
 ```
@@ -76,16 +80,15 @@ Sign in with either account. Pull sees a read-only list of repositories and tags
 
 **HTTPS.** Follow the [Caddy deployment](docs/security.md#deploy-behind-caddy) to terminate TLS on the same host and keep the registry backend isolated.
 
-**Pull without a password.** Set `ANONYMOUS_PULL: "true"` and omit `PULL_PASSWORD`. Anyone who reaches the port can pull. Writes and the web page still need a sign-in. Use it on a LAN or VPN only.
+**Pull without a password.** Leave `PULL_PASSWORD` unset or empty. Anyone who reaches the port can pull every image. Writes and the web page still need a sign-in. Use it only on a LAN or VPN, or behind HTTPS with appropriate access controls.
 
 **Configuration.**
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PUSH_PASSWORD` | required | Push user password |
-| `PULL_PASSWORD` | required unless `ANONYMOUS_PULL` | Pull user password |
+| `PULL_PASSWORD` | unset (anonymous pulls) | Pull user password; set it to require authenticated pulls |
 | `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
-| `ANONYMOUS_PULL` | `0` | Allow pulls with no credentials |
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
 | `TZ` | `UTC` | IANA timezone used for scheduled garbage collection |
@@ -95,7 +98,7 @@ Sign in with either account. Pull sees a read-only list of repositories and tags
 
 **Update.** `docker compose pull && docker compose up -d`. Registreasy is pre-1.0, so read the release notes first.
 
-**Build from source.** `git clone https://github.com/dellarb/registreasy.git`, set `PUSH_PASSWORD` and `PULL_PASSWORD` in `.env`, then `docker compose up -d --build`.
+**Build from source.** `git clone https://github.com/dellarb/registreasy.git`, set `PUSH_PASSWORD` in `.env` and optionally `PULL_PASSWORD` to require authenticated pulls, then `docker compose up -d --build`.
 
 **More:** [Security](docs/security.md) · [HTTP API and scripted deletes](docs/api.md) · [Garbage collection and logs](docs/maintenance.md) · [Releases and image tags](docs/releases.md) · [Development and tests](CONTRIBUTING.md)
 

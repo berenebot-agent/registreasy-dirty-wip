@@ -9,7 +9,7 @@
 #   bash tests/run-tests.sh --last                # reprint the newest run's summary
 #   bash tests/run-tests.sh --full <test>         # one test's log from the newest run
 #   bash tests/run-tests.sh --prune --keep 5      # keep the 5 newest runs
-#   SMOKE_ENDPOINT=http://127.0.0.1:5000 PUSH_PASSWORD=... PULL_PASSWORD=... \
+#   SMOKE_ENDPOINT=http://127.0.0.1:5000 PUSH_PASSWORD=... [PULL_PASSWORD=...] \
 #     bash tests/run-tests.sh smoke
 #
 # Everything verbose lands in tests/.test-runs/<timestamp>/:

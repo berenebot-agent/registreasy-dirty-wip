@@ -54,9 +54,23 @@ jobs:
             echo "ERROR: query value leaked into container logs" >&2
             exit 1
           fi
-          # The registry refuses to start without both passwords.
-          if docker run --rm -e PUSH_PASSWORD=x registreasy:test; then
-            echo "ERROR: started without PULL_PASSWORD" >&2
+          # Without PULL_PASSWORD, reads are anonymous while writes still need push auth.
+          mkdir -p .ci-data/anonymous
+          docker run -d --name registreasy-anonymous-ci \
+            -p 127.0.0.1:15001:5000 \
+            -e PUSH_PASSWORD=test-push-password \
+            -v "$PWD/.ci-data/anonymous:/data" \
+            registreasy:test
+          for i in {1..30}; do
+            if [[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:15001/v2/)" == 200 ]]; then break; fi
+            sleep 1
+          done
+          env -u PULL_PASSWORD PUSH_PASSWORD=test-push-password \
+            bash tests/smoke.sh http://127.0.0.1:15001
+          docker rm -f registreasy-anonymous-ci
+          # A push password remains mandatory.
+          if docker run --rm registreasy:test; then
+            echo "ERROR: started without PUSH_PASSWORD" >&2
             exit 1
           fi
           reject_passwords() {
@@ -143,3 +157,5 @@ jobs:
         run: |
           docker logs registreasy-ci || true
           docker rm -f registreasy-ci || true
+          docker logs registreasy-anonymous-ci || true
+          docker rm -f registreasy-anonymous-ci || true

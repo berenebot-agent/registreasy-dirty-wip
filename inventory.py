@@ -80,7 +80,7 @@ def verify_password(user, password, htpasswd):
 def role_for(user, password):
     """'push', 'pull' or None for a username/password pair.
 
-    ANONYMOUS_PULL deliberately does not reach this function: it only removes
+    Anonymous pulls deliberately do not reach this function: they only remove
     the Basic-auth challenge from unauthenticated reads on /v2/. Every web
     route and the whole API still need a real account, so browsing the
     inventory always requires a password.

@@ -2,7 +2,7 @@
 
 ## Web inventory
 
-Open the root URL and sign in with either account. The page always requires a sign-in, even when `ANONYMOUS_PULL` lets Docker pull without one.
+Open the root URL and sign in with either account. The page always requires a sign-in, even when no `PULL_PASSWORD` lets Docker pull without one.
 
 <img src="assets/signin.png" alt="The Registreasy sign-in page" width="420">
 
