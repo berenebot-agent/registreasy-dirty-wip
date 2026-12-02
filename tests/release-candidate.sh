@@ -23,6 +23,7 @@ cleanup() {
         "${compose[@]}" run --rm -T --no-deps --entrypoint sh registreasy -c 'find /data -mindepth 1 -delete'
         "${compose[@]}" down -v
     done
+    docker buildx rm "${source_project,,}" >/dev/null 2>&1 || true
     if (( ${#references[@]} )); then docker image rm "${references[@]}" >/dev/null 2>&1; fi
     rm -rf "$work"
 }
@@ -160,7 +161,8 @@ mkdir "$work/index"
 printf 'FROM scratch\nCOPY payload /payload\n' > "$work/index/Dockerfile"
 head -c 1048576 /dev/urandom > "$work/index/payload"
 index_ref="$registry/test/index:one"
-docker buildx build --builder default --provenance=true --push -t "$index_ref" "$work/index"
+docker buildx create --name "${source_project,,}" --driver docker-container --driver-opt network=host
+docker buildx build --builder "${source_project,,}" --provenance=true --push -t "$index_ref" "$work/index"
 accept_index='Accept: application/vnd.oci.image.index.v1+json'
 accept_manifest='Accept: application/vnd.oci.image.manifest.v1+json'
 curl -fsS "${push[@]}" -H "$accept_index" "$endpoint/v2/test/index/manifests/one" > "$work/buildx-index.json"
