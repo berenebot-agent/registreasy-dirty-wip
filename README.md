@@ -69,8 +69,6 @@ Replace `localhost:5000` with your host and port. Images are stored under the re
 
 Open the web inventory http://[yourhost]:5000 and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
 
-Pause pushes to the affected repository **before previewing**. Wait for any in-flight pushes to finish and resume only after the result appears. Confirmation checks tags and dependencies again. Aliases share one manifest, so use **Delete all tags** to remove them together. Retained manifests protect their dependencies. After a partial or unknown result, review a fresh preview before retrying.
-
 Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
 Telemetry is optional and off until a signed-in user opts in (banner or **Settings → Privacy & Telemetry**); there is also a **Feedback** button. See [telemetry and feedback](docs/telemetry.md).
