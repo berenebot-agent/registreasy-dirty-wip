@@ -1,10 +1,14 @@
 import pathlib
+import socket
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
 import inventory
 import quollcall
+import quollcall.transport
 import telemetry
 
 
@@ -100,3 +104,93 @@ class TelemetryTest(unittest.TestCase):
         with mock.patch.object(telemetry, "CLIENT", None), self.assertRaises(telemetry.FeedbackError) as caught:
             telemetry.send_feedback({"message": "hi"}, "pull")
         self.assertEqual(caught.exception.status, 503)
+
+
+class VendoredSdkTest(unittest.TestCase):
+    """Regressions for the vendored QuollCall SDK (see quollcall/VENDORED.txt)."""
+
+    def setUp(self):
+        self.data = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def client(self, origin="http://127.0.0.1:9", **config):
+        # difficulty=0 keeps proof-of-work out of the timing: these tests are
+        # about the deadline landing after the request was written.
+        client = quollcall.Client(quollcall.Config(product="registreasy", version="dev", origin=origin,
+                                                   data_dir=str(self.data), allow_local_http=True,
+                                                   difficulty=0, **config))
+        self.enterContext(mock.patch.object(client, "stop", wraps=client.stop))
+        self.addCleanup(client.stop)
+        return client
+
+    def test_stop_that_times_out_keeps_the_worker_and_start_resumes_it(self):
+        # A join that expires must not orphan a worker that is still running: the
+        # next start() resumes it instead of starting a second one.
+        client = self.client()
+        entered, release = threading.Event(), threading.Event()
+
+        def provider():
+            entered.set()
+            release.wait(10)
+            return {}
+
+        client.set_metrics_provider(provider)
+        client.set_consent(1, 1)
+        client.start()
+        self.assertTrue(entered.wait(5), "worker never reached its provider")
+        first = client._worker
+        began = time.monotonic()
+        client.stop(timeout=0.05)
+        self.assertLess(time.monotonic() - began, 2, "stop() waited for a blocked provider")
+        self.assertIs(client._worker, first, "stop() dropped a worker that is still alive")
+        client.start()
+        self.assertIs(client._worker, first, "start() created a second worker")
+        self.assertFalse(first.stop.is_set(), "the resumed worker kept the stop flag")
+        release.set()
+        client.stop(timeout=5)
+        self.assertFalse(first.thread.is_alive())
+        self.assertIsNone(client._worker, "the stopped worker did not retire its handle")
+
+    def test_deadline_after_the_request_was_written_is_uncertain_not_cancelled(self):
+        # The collector reads the whole request but withholds its headers past the
+        # deadline: the bytes left this process, so delivery is uncertain.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        received = threading.Event()
+
+        def serve():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(10)
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    data = conn.recv(65536)
+                    if not data:
+                        return
+                    head += data
+                header, _, body = head.partition(b"\r\n\r\n")
+                want = 0
+                for line in header.split(b"\r\n")[1:]:
+                    name, _, value = line.partition(b":")
+                    if name.strip().lower() == b"content-length":
+                        want = int(value.strip())
+                while len(body) < want:
+                    data = conn.recv(65536)
+                    if not data:
+                        return
+                    body += data
+                received.set()
+                time.sleep(2)  # hold the response back, then hang up
+
+        threading.Thread(target=serve, daemon=True).start()
+        client = self.client(origin="http://127.0.0.1:%d" % listener.getsockname()[1])
+        began = time.monotonic()
+        with self.assertRaises(quollcall.DeliveryUncertainError):
+            client.send_feedback(quollcall.Feedback(message="hi"), timeout=0.6)
+        self.assertLess(time.monotonic() - began, 2.5, "the deadline did not interrupt the wait")
+        self.assertTrue(received.is_set(), "the request never reached the collector")
