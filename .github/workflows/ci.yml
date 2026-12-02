@@ -49,7 +49,10 @@ jobs:
             -e "https://example.test/?token=$log_marker" \
             "http://127.0.0.1:15000/api/inventory?password=$log_marker")" = 400
           logs="$(docker logs registreasy-ci 2>&1)"
-          grep -q '"GET /api/inventory HTTP/1.1" 400' <<<"$logs"
+          # The access log format lives in nginx.conf: method, path without the
+          # query string, status. Keep the query value out of the log and still
+          # record the rejected request.
+          grep -qE 'GET /api/inventory 400$' <<<"$logs"
           if [[ "$logs" == *"$log_marker"* ]]; then
             echo "ERROR: query value leaked into container logs" >&2
             exit 1

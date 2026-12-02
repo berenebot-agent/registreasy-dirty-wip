@@ -27,7 +27,10 @@ scratch_ip="10.$((RANDOM % 250)).$((RANDOM % 250)).$((RANDOM % 250))"
 # runner attributes to this script. Names must stay unique, because
 # `run-tests.sh --full <test>` selects one by that name. The shell still decides
 # pass or fail; nothing here re-parses curl output.
+checks_pass=0
+checks_fail=0
 record() {  # record PASS|FAIL <name> [file:line: detail]
+    if [[ "$1" == PASS ]]; then checks_pass=$((checks_pass + 1)); else checks_fail=$((checks_fail + 1)); fi
     echo "CHECK $2 $1${3:+ $3}"
     if [[ "$1" == FAIL && -n "${3:-}" ]]; then
         echo "ASSERT $3"
@@ -219,4 +222,6 @@ if [[ -n "$location" ]]; then
         "${push[@]}" "$location")" "publisher can cancel the test upload"
 fi
 
-echo "SUMMARY 1 0 0"
+# The counts are informational: run-tests.sh only reads the line as "the run
+# finished", and a failing check exits through smoke_die before reaching it.
+echo "SUMMARY $checks_pass $checks_fail 0"
