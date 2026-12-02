@@ -94,7 +94,7 @@ Sign in with either account. Pull sees a read-only list of repositories and tags
 | `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
-| `TZ` | `UTC` | IANA timezone used for scheduled garbage collection |
+| `TZ` | `UTC` | Default IANA timezone for scheduled garbage collection; a timezone saved in Settings takes precedence |
 | `SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS` | `1800` / `43200` | Web sign-in limits |
 
 `/data` holds images, maintenance settings and the registry's signing secret; keep it private and backed up.

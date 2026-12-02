@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DATA = pathlib.Path("/data")
 LOCK = pathlib.Path("/run/registreasy/gc.lock")
@@ -49,8 +49,9 @@ def save(name, value):
             path.unlink(missing_ok=True)
 
 
-def zone():
-    return ZoneInfo(os.environ.get("TZ") or "UTC")
+def zone(state=None):
+    settings = (state or {}).get("settings", {})
+    return ZoneInfo(settings.get("timezone") or os.environ.get("TZ") or "UTC")
 
 
 def utc_now():
@@ -62,7 +63,7 @@ def active():
 
 
 def view(state, now):
-    local = now.astimezone(zone())
+    local = now.astimezone(zone(state))
     settings = state.get("settings", DEFAULTS)
     next_run = None
     if settings["enabled"]:
@@ -103,7 +104,19 @@ def change(action, body):
             enabled, run_time = body.get("enabled"), body.get("time")
             if type(enabled) is not bool or not isinstance(run_time, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", run_time):
                 raise ValueError("Supply an enabled switch and a time in HH:MM format")
+            timezone = body.get("timezone", state.get("settings", {}).get("timezone"))
+            if "timezone" in body and timezone is None:
+                raise ValueError("Supply a valid IANA time zone")
+            if timezone is not None:
+                try:
+                    if not isinstance(timezone, str) or not timezone:
+                        raise ValueError
+                    ZoneInfo(timezone)
+                except (ValueError, ZoneInfoNotFoundError):
+                    raise ValueError("Supply a valid IANA time zone") from None
             state["settings"] = {"enabled": enabled, "time": run_time}
+            if timezone is not None:
+                state["settings"]["timezone"] = timezone
             save(STATE, state)
         else:
             queue("manual", now)
@@ -122,11 +135,12 @@ def eligible(state, local):
 
 
 def schedule(now):
-    local = now.astimezone(zone())
-    if eligible(read(STATE, {}), local):
+    state = read(STATE, {})
+    local = now.astimezone(zone(state))
+    if eligible(state, local):
         with locked():
-            local = utc_now().astimezone(zone())
             state = read(STATE, {})
+            local = utc_now().astimezone(zone(state))
             if eligible(state, local):
                 state["scheduled_date"] = local.date().isoformat()
                 save(STATE, state)

@@ -32,7 +32,7 @@ Pause pushes to the affected repository before previewing and resume after the d
 
 ## Reclaim disk space
 
-Normal deletes leave the registry online. As the push user, open **Garbage collection settings** to change or disable the daily maintenance window. It defaults to **03:00 UTC** and runs when cleanup is pending. Set `TZ` to an IANA name such as `Australia/Perth` to use local time. A missed window waits until the next day. A repeated clock time runs at most once per day.
+Normal deletes leave the registry online. As the push user, open **Settings** to change or disable the daily garbage collection window and select its time zone. It defaults to **03:00** in the `TZ` environment variable (UTC by default), and runs when cleanup is pending. A time zone saved in Settings takes precedence over `TZ` and persists across restarts. A missed window waits until the next day. A repeated clock time runs at most once per day.
 
 **Run now** starts an offline collection even when the schedule is disabled. During collection, registry access is briefly unavailable and pushes or pulls may need to be retried. Collection retains untagged manifests. After a failure the registry comes back online and pending work can run at the next window or on demand. The panel records the last result across restarts.
 

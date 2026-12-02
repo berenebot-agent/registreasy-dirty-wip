@@ -4,10 +4,12 @@ const notice = document.querySelector('#notice');
 const filter = document.querySelector('#filter');
 const refresh = document.querySelector('#refresh');
 const maintenance = document.querySelector('#maintenance');
+const settings = document.querySelector('#settings');
 const gcForm = document.querySelector('#gc-form');
 const gcFields = document.querySelector('#gc-fields');
 const gcEnabled = document.querySelector('#gc-enabled');
 const gcTime = document.querySelector('#gc-time');
+const gcTimezone = document.querySelector('#gc-timezone');
 const gcStatus = document.querySelector('#gc-status');
 const deleteResult = document.querySelector('#delete-result');
 let gcTimer;
@@ -25,8 +27,10 @@ const signinSubmit = document.querySelector('#signin-submit');
 function formatted(value, timeZone) {
   if (!value) return 'Unavailable';
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? 'Unavailable'
-    : new Intl.DateTimeFormat(undefined, { year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', timeZone }).format(parsed);
+  if (Number.isNaN(parsed.getTime())) return 'Unavailable';
+  try {
+    return new Intl.DateTimeFormat(undefined, { year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', timeZone }).format(parsed);
+  } catch { return parsed.toISOString(); }
 }
 function el(name, className, value) {
   const item = document.createElement(name);
@@ -119,6 +123,7 @@ async function loadMaintenance(action, body) {
     }
     gcEnabled.checked = state.enabled;
     gcTime.value = state.time;
+    gcTimezone.value = state.timezone;
     const next = state.next_run ? 'Next window: ' + formatted(state.next_run, state.timezone) + '.' : 'Schedule disabled.';
     const last = state.last_run;
     gcStatus.textContent = [
@@ -155,13 +160,22 @@ async function watchMaintenance() {
     gcTimer = setTimeout(watchMaintenance, 2000);
   }
 }
-maintenance.addEventListener('toggle', () => {
-  clearTimeout(gcTimer);
-  if (maintenance.open && session?.can_delete) loadMaintenance();
+const zones = ['UTC', ...(Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : [])];
+document.querySelector('#timezones').replaceChildren(...zones.map(zone => {
+  const option = document.createElement('option');
+  option.value = zone;
+  return option;
+}));
+settings.addEventListener('click', () => {
+  maintenance.showModal();
+  gcStatus.textContent = 'Loading settings…';
+  loadMaintenance();
 });
+document.querySelector('#settings-close').addEventListener('click', () => maintenance.close());
+maintenance.addEventListener('close', () => clearTimeout(gcTimer));
 gcForm.addEventListener('submit', event => {
   event.preventDefault();
-  loadMaintenance('gc-settings', { enabled: gcEnabled.checked, time: gcTime.value });
+  loadMaintenance('gc-settings', { enabled: gcEnabled.checked, time: gcTime.value, timezone: gcTimezone.value.trim() });
 });
 document.querySelector('#gc-run').addEventListener('click', () => {
   if (window.confirm('Run garbage collection now? Pushes and pulls will be interrupted.')) {
@@ -314,11 +328,12 @@ function showSignin(message) {
   session = null;
   inventory = null;
   clearTimeout(gcTimer);
-  maintenance.open = false;
+  if (maintenance.open) maintenance.close();
   deleteResult.classList.add('hidden');
   list.replaceChildren();
   app.classList.add('hidden');
   signout.classList.add('hidden');
+  settings.classList.add('hidden');
   signin.classList.remove('hidden');
   resetSigninForm();
   if (message) { signinError.textContent = message; signinError.classList.remove('hidden'); }
@@ -327,7 +342,7 @@ function showApp() {
   signin.classList.add('hidden');
   app.classList.remove('hidden');
   signout.classList.remove('hidden');
-  maintenance.classList.toggle('hidden', !session?.can_delete);
+  settings.classList.toggle('hidden', !session?.can_delete);
   document.querySelector('#app-sub').textContent = session && session.can_delete
     ? 'Publisher access: you can delete tagged images.'
     : 'Read-only access: browse and pull images.';

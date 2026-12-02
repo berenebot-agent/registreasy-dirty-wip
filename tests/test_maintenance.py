@@ -56,6 +56,31 @@ class MaintenanceTest(unittest.TestCase):
             maintenance.schedule(self.now)
             self.assertFalse(maintenance.active())
 
+    def test_saved_timezone_is_used_and_preserved_by_older_clients(self):
+        maintenance.change("gc-settings", {"enabled": True, "time": "11:00", "timezone": "Australia/Perth"})
+        maintenance.change("gc-settings", {"enabled": True, "time": "11:00"})
+        self.assertEqual(maintenance.status()["timezone"], "Australia/Perth")
+        (self.data / maintenance.PENDING).touch()
+        maintenance.schedule(self.now)
+        self.assertTrue(maintenance.active())
+
+    def test_invalid_timezone_does_not_change_settings(self):
+        for timezone in ("No/Such_Zone", "../UTC", "", None, 42):
+            with self.subTest(timezone=timezone), self.assertRaises(ValueError):
+                maintenance.change("gc-settings", {"enabled": True, "time": "03:00", "timezone": timezone})
+        self.assertEqual(maintenance.status()["timezone"], "UTC")
+        self.assertFalse((self.data / maintenance.STATE).exists())
+
+    def test_next_window_skips_missing_dst_time_and_handles_repeated_time(self):
+        state = {"settings": {"enabled": True, "time": "02:30", "timezone": "America/New_York"}}
+        before_spring = dt.datetime(2026, 3, 8, 6, tzinfo=dt.timezone.utc)
+        self.assertEqual(maintenance.view(state, before_spring)["next_run"], "2026-03-09T06:30:00+00:00")
+        state["settings"]["time"] = "01:30"
+        between_folds = dt.datetime(2026, 11, 1, 6, tzinfo=dt.timezone.utc)
+        self.assertEqual(maintenance.view(state, between_folds)["next_run"], "2026-11-01T06:30:00+00:00")
+        state["scheduled_date"] = "2026-11-01"
+        self.assertEqual(maintenance.view(state, between_folds)["next_run"], "2026-11-02T06:30:00+00:00")
+
     def test_interrupted_run_is_reported_without_requeueing(self):
         pending = self.data / maintenance.PENDING
         pending.touch()

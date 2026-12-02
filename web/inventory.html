@@ -18,6 +18,7 @@
   <div class="brand"><picture class="mark" aria-hidden="true"><source srcset="/reggie-dark.svg" media="(prefers-color-scheme: dark)"><img src="/reggie-light.svg" alt=""></picture><div><strong>Registreasy</strong><small>Container image registry</small></div></div>
   <div class="header-right">
     <div class="status"><span id="status-dot" class="dot loading"></span><span id="status-text">Checking health…</span></div>
+    <button id="settings" type="button" class="ghost hidden">Settings</button>
     <button id="signout" type="button" class="ghost hidden">Sign out</button>
   </div>
 </header>
@@ -46,19 +47,23 @@
   <div class="stat"><small>Registry size</small><strong id="registry-size">—</strong></div>
   <div class="stat"><small>Last checked</small><strong id="last-checked" class="time">—</strong></div>
 </section>
-<details id="maintenance" class="maintenance stat hidden">
-  <summary>Garbage collection settings</summary>
+<dialog id="maintenance" class="maintenance" aria-labelledby="settings-title">
+  <div class="settings-heading"><h2 id="settings-title">Settings</h2><button id="settings-close" type="button" class="ghost" aria-label="Close settings">Close</button></div>
+  <h3>Garbage collection</h3>
   <form id="gc-form">
     <fieldset id="gc-fields" disabled>
       <legend class="filter-label">Daily maintenance</legend>
       <label class="gc-toggle"><input id="gc-enabled" type="checkbox"> Enable scheduled collection</label>
       <label>Time <input id="gc-time" type="time" required value="03:00"></label>
+      <label for="gc-timezone">Time zone</label>
+      <input id="gc-timezone" list="timezones" autocomplete="off" spellcheck="false" required placeholder="e.g. Australia/Perth">
+      <datalist id="timezones"></datalist>
       <button type="submit">Save schedule</button>
       <button id="gc-run" type="button" class="secondary">Run now</button>
     </fieldset>
   </form>
   <p id="gc-status" role="status"></p>
-</details>
+</dialog>
 <div id="delete-result" class="notice delete-result hidden" role="status"></div>
 <label for="filter" class="filter-label">Filter repositories or tags</label>
 <input id="filter" type="search" placeholder="Search images or versions…" autocomplete="off">
