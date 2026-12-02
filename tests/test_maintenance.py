@@ -18,7 +18,7 @@ class MaintenanceTest(unittest.TestCase):
         self.enterContext(mock.patch.object(maintenance, "utc_now", return_value=self.now))
 
     def test_scheduled_gc_waits_for_pending_work_and_never_retries_same_window(self):
-        self.assertEqual(maintenance.status()["time"], "03:00")
+        maintenance.change("gc-settings", {"enabled": True, "time": "03:00"})
         maintenance.schedule(self.now)
         self.assertFalse(maintenance.active())
         pending = self.data / maintenance.PENDING
@@ -32,6 +32,15 @@ class MaintenanceTest(unittest.TestCase):
         maintenance.schedule(self.now)
         self.assertFalse(maintenance.active())
         self.assertEqual(maintenance.status()["last_run"]["outcome"], "failed")
+
+    def test_unsaved_schedule_does_not_run_with_pending_work(self):
+        (self.data / maintenance.PENDING).touch()
+        maintenance.schedule(self.now)
+        status = maintenance.status()
+        self.assertFalse(status["active"])
+        self.assertFalse(status["enabled"])
+        self.assertIsNone(status["next_run"])
+        self.assertEqual(status["time"], "03:00")
 
     def test_manual_run_works_when_disabled_and_without_pending_work(self):
         maintenance.change("gc-settings", {"enabled": False, "time": "13:30"})
@@ -49,6 +58,7 @@ class MaintenanceTest(unittest.TestCase):
 
     def test_timezone_and_missed_window(self):
         with mock.patch.dict(maintenance.os.environ, {"TZ": "Australia/Perth"}):
+            maintenance.change("gc-settings", {"enabled": True, "time": "03:00"})
             status = maintenance.status()
             self.assertEqual(status["timezone"], "Australia/Perth")
             self.assertEqual(status["next_run"], "2026-12-02T19:00:00+00:00")

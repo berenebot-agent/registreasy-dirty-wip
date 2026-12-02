@@ -27,7 +27,7 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
    docker compose down
    ```
 
-5. Update `README.md` if you changed behaviour, configuration or an endpoint.
+5. Update `README.md` if you changed behaviour or configuration.
 6. Open a pull request that explains what changed and why. CI must pass before it can be merged.
 
 ## Project layout and tests

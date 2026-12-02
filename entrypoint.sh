@@ -15,6 +15,14 @@ case "${REQUIRE_HTTPS:-0}" in
     0|false|no|"") REQUIRE_HTTPS=0 ;;
     *) echo "ERROR: REQUIRE_HTTPS must be 0 or 1" >&2; exit 1 ;;
 esac
+GC_DRAIN_SECONDS="${GC_DRAIN_SECONDS:-30}"
+GC_TIMEOUT_SECONDS="${GC_TIMEOUT_SECONDS:-900}"
+for seconds in "$GC_DRAIN_SECONDS" "$GC_TIMEOUT_SECONDS"; do
+    if [[ ! "$seconds" =~ ^[1-9][0-9]{0,4}$ ]]; then
+        echo 'ERROR: GC_DRAIN_SECONDS and GC_TIMEOUT_SECONDS must be integers from 1 to 99999' >&2
+        exit 1
+    fi
+done
 if [[ -n "${PULL_PASSWORD:-}" ]]; then
     PULL_AUTH_REQUIRED=1
     case "$PULL_PASSWORD" in
@@ -126,56 +134,98 @@ gc_log() {
     logger -t registreasy-gc -- "$*" 2>/dev/null || true
 }
 
+wait_for_exit() {
+    local pid="$1" deadline=$((SECONDS + $2))
+    while kill -0 "$pid" 2>/dev/null; do
+        (( SECONDS < deadline )) || return 1
+        sleep 0.1
+    done
+}
+
+# The caller only resumes serving after the stopped process has been reaped.
+stop_process() {
+    local pid="$1"
+    kill -TERM "$pid" 2>/dev/null || true
+    if ! wait_for_exit "$pid" 5; then
+        kill -KILL "$pid" 2>/dev/null || true
+        wait_for_exit "$pid" 5 || return 1
+    fi
+    wait "$pid" || true
+}
+
+wait_for_gc_lock() {
+    local deadline=$((SECONDS + GC_DRAIN_SECONDS))
+    until flock -xn 9; do
+        (( SECONDS < deadline )) || return 1
+        sleep 0.1
+    done
+}
+
 cleanup() {
     trap - EXIT INT TERM
     if [[ -n "${gc_pid:-}" ]]; then
-        kill "$gc_pid" 2>/dev/null || true
-        wait "$gc_pid" 2>/dev/null || true
+        stop_process "$gc_pid" || true
     fi
     kill "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null || true
-    wait "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null || true
+    for pid in "$registry_pid" "$nginx_pid" "$inventory_pid"; do
+        if wait_for_exit "$pid" 2; then wait "$pid" || true; fi
+    done
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Nginx owns the only public listener. Graceful shutdown closes it immediately
-# and waits for requests already being proxied, including delete confirmations.
+# Nginx owns the only public listener. Quit stops admission while requests drain.
 while kill -0 "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null; do
     if [[ -f /data/.registreasy-gc-job.json ]]; then
         gc_log 'maintenance requested; closing listener and draining requests'
-        kill -QUIT "$nginx_pid"
-        wait "$nginx_pid" || true
-        # A disconnected client can leave its inventory handler running.
-        exec 9>/run/registreasy/gc.lock
-        flock -x 9
-        gc_log 'requests drained; stopping registry'
-        kill -TERM "$registry_pid"
-        wait "$registry_pid" || true
-        gc_log 'registry stopped; starting garbage collection'
-        # Keep untagged manifests: multi-platform indexes can refer to them.
-        # Distribution expects storage roots even on a fresh install.
-        (
-            mkdir -p /data/docker/registry/v2/{repositories,blobs} &&
-                exec registry garbage-collect /etc/distribution/config.yml
-        ) &
-        gc_pid=$!
-        if wait "$gc_pid"; then
-            outcome=completed
+        kill -QUIT "$nginx_pid" 2>/dev/null || true
+        # Keep the live registry running if the drain cannot finish. Never kill
+        # the Nginx master alone here: it still owns its draining workers.
+        if ! wait_for_exit "$nginx_pid" "$GC_DRAIN_SECONDS"; then
+            gc_log 'request drain timed out; skipping collection'
+            kill -TERM "$nginx_pid" 2>/dev/null || true
+            wait_for_exit "$nginx_pid" 5 || exit 1
+            outcome=drain_timeout
         else
-            outcome=failed
+            outcome=lock_timeout
         fi
-        unset gc_pid
+        wait "$nginx_pid" || exit 1
+        exec 9>/run/registreasy/gc.lock
+        if [[ "$outcome" != drain_timeout ]]; then
+            # A disconnected client can leave its delete handler running.
+            if wait_for_gc_lock; then
+                gc_log 'requests drained; stopping registry'
+                kill -TERM "$registry_pid" 2>/dev/null || exit 1
+                wait_for_exit "$registry_pid" 5 || exit 1
+                wait "$registry_pid" || true
+                gc_log 'registry stopped; starting garbage collection'
+                # Keep untagged manifests: multi-platform indexes can refer to them.
+                (
+                    mkdir -p /data/docker/registry/v2/{repositories,blobs} &&
+                        exec registry garbage-collect /etc/distribution/config.yml
+                ) 9>&- &
+                gc_pid=$!
+                if ! wait_for_exit "$gc_pid" "$GC_TIMEOUT_SECONDS"; then
+                    stop_process "$gc_pid" || exit 1
+                    outcome=timed_out
+                elif wait "$gc_pid"; then
+                    outcome=completed
+                else
+                    outcome=failed
+                fi
+                unset gc_pid
+                registry serve /etc/distribution/config.yml 9>&- &
+                registry_pid=$!
+            fi
+        fi
         if ! python3 /opt/registreasy/maintenance.py "$outcome"; then
             # Recover through the entrypoint so a persistence failure never loops GC.
             exit 1
         fi
-        gc_log "garbage collection $outcome; restarting registry and listener"
-        registry serve /etc/distribution/config.yml &
-        registry_pid=$!
-        nginx -g 'daemon off;' &
+        gc_log "garbage collection $outcome; reopening listener"
+        nginx -g 'daemon off;' 9>&- &
         nginx_pid=$!
-        flock -u 9
         exec 9>&-
     else
         sleep 1

@@ -3,6 +3,8 @@ const list = document.querySelector('#repositories');
 const notice = document.querySelector('#notice');
 const filter = document.querySelector('#filter');
 const refresh = document.querySelector('#refresh');
+const measureSize = document.querySelector('#measure-size');
+const registrySize = document.querySelector('#registry-size');
 const maintenance = document.querySelector('#maintenance');
 const settings = document.querySelector('#settings');
 const gcForm = document.querySelector('#gc-form');
@@ -69,7 +71,7 @@ function showNotice(message, isError) {
 function describe(plan) {
   const target = plan.scope === 'repository' ? plan.repository : plan.repository + ':' + plan.tag;
   return 'Delete from ' + target + '?\n\nTags affected: ' + plan.tags.join(', ')
-    + '\nPause pushes to this repository until deletion completes.';
+    + '\nConfirm pushes to this repository are paused. Resume after the delete finishes.';
 }
 function showDeleteResult(message, detail, isError) {
   deleteResult.replaceChildren(el('strong', '', message));
@@ -83,6 +85,7 @@ function showDeleteResult(message, detail, isError) {
 }
 async function deleteFlow(repo, tag) {
   deleteResult.classList.add('hidden');
+  if (!window.confirm('Pause pushes to ' + repo + ' before previewing. Continue once publishers have finished pushing.')) return;
   let confirming = false;
   try {
     const body = tag ? { repo, tag } : { repo };
@@ -290,7 +293,7 @@ async function getHealth() {
 function applyInventory() {
   document.querySelector('#repo-count').textContent=inventory.repository_count;
   document.querySelector('#tag-count').textContent=inventory.tag_count;
-  document.querySelector('#registry-size').textContent=sizeLabel(inventory.size_bytes);
+  if (!measureSize.disabled && inventory.size_bytes != null) registrySize.textContent = sizeLabel(inventory.size_bytes);
   document.querySelector('#last-checked').textContent=formatted(inventory.generated_at);
   render();
 }
@@ -327,6 +330,7 @@ function resetSigninForm() {
 function showSignin(message) {
   session = null;
   inventory = null;
+  registrySize.textContent = '—';
   clearTimeout(gcTimer);
   if (maintenance.open) maintenance.close();
   deleteResult.classList.add('hidden');
@@ -382,6 +386,24 @@ signout.addEventListener('click', async () => {
 });
 filter.addEventListener('input',render);
 refresh.addEventListener('click',load);
+measureSize.addEventListener('click', async () => {
+  const currentSession = session;
+  measureSize.disabled = true;
+  registrySize.textContent = 'Measuring…';
+  try {
+    const response = await api('/api/registry-size');
+    if (session !== currentSession) return;
+    if (response.status === 401) return showSignin(EXPIRED);
+    if (response.status === 409) throw Error('Measurement in progress');
+    if (!response.ok) throw Error('Unavailable');
+    const { size_bytes } = await response.json();
+    if (session === currentSession) registrySize.textContent = sizeLabel(size_bytes);
+  } catch (error) {
+    if (session === currentSession) registrySize.textContent = error.message;
+  } finally {
+    measureSize.disabled = false;
+  }
+});
 // Resume an existing session (e.g. after a reload) without asking again.
 async function start() {
   getHealth();

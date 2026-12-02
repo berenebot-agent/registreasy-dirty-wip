@@ -1,0 +1,29 @@
+# Maintenance and recovery
+
+## Reclaim disk space
+
+Deletes leave the registry online. The push user can choose **Run now** in **Settings** for an offline collection or enable a daily window for pending cleanup. A new or previously unsaved schedule is off. When enabled, the initial time is 03:00 in `TZ` (UTC by default). Saved schedules and time zones survive restarts.
+
+Collection closes the registry listener while requests drain. If draining or waiting for a delete takes too long, the registry reopens and skips GC. An active transfer may need to be retried. If the collector fails or times out, it stops before serving resumes. Pending work remains available for the next manual or scheduled run. Check **Settings** and `docker compose logs registreasy` for the result.
+
+For manual CLI collection, stop the service first and keep it stopped until the command exits. Ordinary collection retains untagged manifests that may be needed by multi-platform images.
+
+```bash
+docker compose stop registreasy
+docker compose run --rm --no-deps --entrypoint registry registreasy \
+  garbage-collect /etc/distribution/config.yml
+docker compose start registreasy
+```
+
+## Cold backup and restore
+
+1. Record the pinned image reference and a known image digest to verify later.
+2. Stop Registreasy with `docker compose stop registreasy`. Copy the entire mounted data directory, including hidden files and permissions. Save the Compose file, environment settings, and credentials securely with the backup. Restart the source after the copy.
+3. On a fresh instance, prepare the saved Compose configuration and credentials. With the target stopped, extract the backup into an empty data directory, preserving permissions. Start the same pinned image.
+4. Check `/healthz`, sign in, and pull the known reference with `docker pull HOST/REPOSITORY@sha256:DIGEST`. Verify the same digest before relying on the restored instance.
+
+## Upgrade and roll back
+
+Take a cold backup and keep the previous image digest. Change the Compose image to the new pinned reference, then run `docker compose pull && docker compose up -d`. Check health and pull the same known image by digest.
+
+To roll back, stop the upgraded service, keep a separate copy of its data if needed, and restore the pre-upgrade backup into an empty data directory. Start with the previous pinned image and saved configuration, then repeat the health and pull checks. Writes made after the backup are absent from that restored copy.

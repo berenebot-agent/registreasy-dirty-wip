@@ -28,6 +28,8 @@ CACHE_SECONDS = 20
 FETCH_WORKERS = 8
 CACHE = {"at": 0, "data": None}
 LOCK = threading.Lock()
+SIZE_LOCK = threading.Lock()
+MEASURED_SIZE = None
 ACCEPT = ", ".join((
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -421,7 +423,6 @@ def inventory():
         "generated_at": stamp(time.time()),
         "repository_count": len(entries),
         "tag_count": tag_count,
-        "size_bytes": registry_size(),
         "repositories": entries,
         "date_note": "Tag updated date is filesystem link mtime (approximate); image built date comes from image metadata. Neither is a push audit history.",
     }
@@ -433,7 +434,7 @@ def cached_inventory():
         if CACHE["data"] is not None and now - CACHE["at"] < CACHE_SECONDS:
             return CACHE["data"]
         value = inventory()
-        CACHE.update(at=now, data=value)
+        CACHE.update(at=time.monotonic(), data=value)
         return value
 
 
@@ -874,6 +875,21 @@ class Handler(BaseHTTPRequestHandler):
                     self.as_json(200, maintenance.status())
                 except (OSError, ValueError):
                     self.as_json(503, {"error": "maintenance_unavailable"})
+        elif path == "/api/registry-size":
+            _, error = self.authenticate()
+            if error:
+                self.as_json(*error)
+                return
+            if not SIZE_LOCK.acquire(blocking=False):
+                self.as_json(409, {"error": "measurement_in_progress"})
+                return
+            global MEASURED_SIZE
+            try:
+                MEASURED_SIZE = registry_size()
+                value = MEASURED_SIZE
+            finally:
+                SIZE_LOCK.release()
+            self.as_json(200, {"size_bytes": value})
         elif path == "/api/inventory":
             principal, error = self.authenticate()
             if error:
@@ -881,6 +897,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 value = dict(cached_inventory())
+                value["size_bytes"] = MEASURED_SIZE
                 value["can_delete"] = principal["role"] == "push"
                 self.as_json(200, value)
             except LimitExceeded:

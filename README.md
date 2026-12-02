@@ -11,7 +11,7 @@
 
 ## Why Registreasy?
 
-- **One container, one port, one folder.** Everything lives in `./data`. Back it up and you're done.
+- **One container, one port, one data folder.** Back up `./data` and keep your deployment configuration and credentials with it.
 - **Simple users that match how you work.** Push reads, publishes and deletes. Pull can only read.
 - **See what you have.** A web page lists every repository and tag, and previews deletes before you confirm.
 - **Safe by default.** Plain HTTP only from your LAN or VPN, rate-limited sign-in.
@@ -25,7 +25,7 @@ Built on the [CNCF Distribution](https://distribution.github.io/distribution/) r
 ```yaml
 services:
   registreasy:
-    image: ghcr.io/dellarb/registreasy:latest
+    image: ghcr.io/dellarb/registreasy:0.1.0-beta.3
     restart: unless-stopped
     ports:
       - "127.0.0.1:5000:5000"
@@ -43,26 +43,32 @@ docker compose up -d
 curl http://localhost:5000/healthz
 ```
 
-Open `http://localhost:5000` for the web page. Pin a version such as `:0.1.0` instead of `:latest` for production.
+Open [the web inventory](http://localhost:5000) and sign in with the push password. The example pins a published prerelease. To try changes from this branch, use the source build below.
 
 ## Push and pull
 
 ```bash
-# Build machine: push user
-docker login registry.example.com -u push
-docker tag myapp registry.example.com/myapp:1.0.0
-docker push registry.example.com/myapp:1.0.0
+docker pull alpine:3.22
+docker tag alpine:3.22 localhost:5000/example/alpine:demo
+docker login localhost:5000 -u push
+docker push localhost:5000/example/alpine:demo
+docker logout localhost:5000
+docker image rm localhost:5000/example/alpine:demo
 
-# Deploy machine: pull user (omit docker login when PULL_PASSWORD is unset)
-docker login registry.example.com -u pull
-docker pull registry.example.com/myapp:1.0.0
+# Omit this login when PULL_PASSWORD is unset.
+docker login localhost:5000 -u pull
+docker pull localhost:5000/example/alpine:demo
 ```
 
-Docker keeps one login per hostname, so log in as `push` on machines that publish.
+Docker keeps one login per hostname. Sign back in as `push` before publishing again.
 
 ## Web Administration
 
-Sign in with either account. Pull sees a read-only list of repositories and tags with size, build date and digest. Push also gets **Delete** buttons that show what will go before you confirm. Deletes leave the registry online. The push user can schedule offline garbage collection or run it manually from **Garbage collection settings**. Pause pushes to a repository while you delete from it. Details: [docs/maintenance.md](docs/maintenance.md).
+Open the web inventory and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
+
+Pause pushes to the affected repository **before previewing**. Wait for any in-flight pushes to finish and resume only after the result appears. Confirmation checks tags and dependencies again. Aliases share one manifest, so use **Delete all tags** to remove them together. Retained manifests protect their dependencies. After a partial or unknown result, review a fresh preview before retrying.
+
+Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. Use **Measure** in the registry-size card to refresh the on-disk total independently of the tag list.
 
 <div align="center">
 
@@ -72,7 +78,7 @@ Sign in with either account. Pull sees a read-only list of repositories and tags
 
 ## Advanced
 
-**HTTPS.** Follow the [Caddy deployment](docs/security.md#deploy-behind-caddy) to terminate TLS on the same host and keep the registry backend isolated.
+**HTTPS.** Keep plain HTTP on a trusted LAN or VPN. For public deployments, use the [isolated Caddy configuration](docs/https.md).
 
 **Pull without a password.** Leave `PULL_PASSWORD` unset or empty. Anyone who reaches the port can pull every image. Writes and the web page still need a sign-in. Use it only on a LAN or VPN, or behind HTTPS with appropriate access controls.
 
@@ -86,15 +92,10 @@ Sign in with either account. Pull sees a read-only list of repositories and tags
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
 | `TZ` | `UTC` | Default IANA timezone for scheduled garbage collection; a timezone saved in Settings takes precedence |
+| `GC_DRAIN_SECONDS` / `GC_TIMEOUT_SECONDS` | `30` / `900` | Seconds allowed for each drain wait and for collection, respectively |
 | `SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS` | `1800` / `43200` | Web sign-in limits |
 
-`/data` holds images, maintenance settings and the registry's signing secret; keep it private and backed up.
-
-**Update.** `docker compose pull && docker compose up -d`. Registreasy is pre-1.0, so read the release notes first.
-
 **Build from source.** `git clone https://github.com/dellarb/registreasy.git`, set `PUSH_PASSWORD` in `.env` and optionally `PULL_PASSWORD` to require authenticated pulls, then `docker compose up -d --build`.
-
-**More:** [Security](docs/security.md) · [HTTP API and scripted deletes](docs/api.md) · [Garbage collection and logs](docs/maintenance.md) · [Releases and image tags](docs/releases.md) · [Development and tests](CONTRIBUTING.md)
 
 ## Contributing and license
 

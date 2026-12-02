@@ -278,6 +278,19 @@ class HandlerTest(unittest.TestCase):
                            headers={"Authorization": "Basic cHVzaDpwdy1wdXNo", "X-Registreasy-Action": "delete"})[0]
         self.assertEqual(status, 200)
 
+    def test_registry_size_is_measured_only_on_authenticated_request(self):
+        headers = {"Authorization": "Basic cHVsbDpwdy1wdWxs"}
+        with mock.patch.object(inventory, "MEASURED_SIZE", None), \
+                mock.patch.object(inventory, "registry_size", return_value=123) as measure:
+            self.assertEqual(self.call("GET", "/api/registry-size")[0], 401)
+            self.assertIsNone(self.call("GET", "/api/inventory", headers=headers)[2]["size_bytes"])
+            measure.assert_not_called()
+            with inventory.SIZE_LOCK:
+                self.assertEqual(self.call("GET", "/api/registry-size", headers=headers)[0], 409)
+            self.assertEqual(self.call("GET", "/api/registry-size", headers=headers)[2]["size_bytes"], 123)
+            self.assertEqual(self.call("GET", "/api/inventory", headers=headers)[2]["size_bytes"], 123)
+            measure.assert_called_once_with()
+
     def test_cookie_delete_needs_origin(self):
         _, headers, _ = self.signin()
         cookie = self.cookie(headers["Set-Cookie"])

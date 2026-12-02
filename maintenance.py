@@ -16,7 +16,7 @@ LOCK = pathlib.Path("/run/registreasy/gc.lock")
 STATE = ".registreasy-maintenance.json"
 JOB = ".registreasy-gc-job.json"
 PENDING = ".registreasy-gc-pending"
-DEFAULTS = {"enabled": True, "time": "03:00"}
+DEFAULTS = {"enabled": False, "time": "03:00"}
 
 
 class Busy(ValueError):

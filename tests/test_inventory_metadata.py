@@ -71,6 +71,18 @@ class ManifestMetadataTest(unittest.TestCase):
             self.assertIsNone(inventory.tag_entry("repo", "tag")["size_bytes"])
 
 
+class InventoryCacheTest(unittest.TestCase):
+    def test_cache_lifetime_starts_after_refresh_finishes(self):
+        values = [{"repositories": []}, {"repositories": ["repo"]}]
+        with mock.patch.object(inventory, "CACHE", {"at": 0, "data": None}), \
+                mock.patch.object(inventory, "inventory", side_effect=values) as refresh, \
+                mock.patch.object(inventory.time, "monotonic", side_effect=[5, 35, 54, 55, 57]):
+            self.assertIs(inventory.cached_inventory(), values[0])
+            self.assertIs(inventory.cached_inventory(), values[0])
+            self.assertIs(inventory.cached_inventory(), values[1])
+            self.assertEqual(refresh.call_count, 2)
+
+
 class RegistrySizeTest(unittest.TestCase):
     def test_stored_files_and_empty_registry(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(inventory, "DATA", pathlib.Path(directory)):
