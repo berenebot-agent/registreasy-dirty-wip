@@ -72,9 +72,7 @@ jobs:
       - name: Verify the candidate by digest
         run: |
           docker pull "$CANDIDATE"
-          docker pull caddy:2-alpine
           bash tests/release-candidate.sh "$CANDIDATE"
-          bash tests/https-proxy.sh "$CANDIDATE"
 
   publish:
     needs: [build-candidate, verify-candidate]

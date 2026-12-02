@@ -4,17 +4,19 @@
 
 </div>
 
-| | Account | Can do |
-| --- | --- | --- |
-| 🔑 | **Push user** | Read, publish and delete images |
-| 👀 | **Pull user** | Read images only. Optional: skip it and allow unauthenticated pulls |
+
 
 ## Why Registreasy?
 
 - **One container, one port, one data folder.** Back up `./data` and keep your deployment configuration and credentials with it.
-- **Simple users that match how you work.** Push reads, publishes and deletes. Pull can only read.
+- **Simple users that match how you work.** Two accounts, and exactly that much.
 - **See what you have.** A web page lists every repository and tag, and previews deletes before you confirm.
 - **Safe by default.** Plain HTTP only from your LAN or VPN, rate-limited sign-in.
+
+| Account | Can do |
+| --- | --- |
+| 🔑 `push` | Read images, publish images, delete tags in the web page |
+| 👀 `pull` | Read images only. Leave `PULL_PASSWORD` unset to skip it and allow anonymous pulls |
 
 Built on the [CNCF Distribution](https://distribution.github.io/distribution/) registry behind Nginx. Works with plain `docker login`, `push`, `pull` and Compose.
 
@@ -31,21 +33,20 @@ services:
       - "127.0.0.1:5000:5000"
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
-      PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit for anonymous pulls
+      PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit to allow pulls with no password
     volumes:
       - ./data:/data
 ```
 
-Replace each example password with a different random secret. Generate them with `openssl rand -hex 32`.
+Replace each example password with a different random secret.
 
 ```bash
 docker compose up -d
-curl http://localhost:5000/healthz
 ```
 
-Open [the web inventory](http://localhost:5000) and sign in with the push password. The example pins a published prerelease. To try changes from this branch, use the source build below.
-
 ## Push and pull
+
+Any machine that can reach the registry can pull. Only the push account can publish.
 
 ```bash
 docker pull alpine:3.22
@@ -60,11 +61,13 @@ docker login localhost:5000 -u pull
 docker pull localhost:5000/example/alpine:demo
 ```
 
-Docker keeps one login per hostname. Sign back in as `push` before publishing again.
+Docker keeps one login per hostname, so a `docker login -u push` and a `docker login -u pull` overwrite each other. Pushing needs the push login; pulling needs whichever account your `PULL_PASSWORD` setting requires.
+
+Replace `localhost:5000` with your host and port. Images are stored under the repository name you choose, here `example/alpine`.
 
 ## Web Administration
 
-Open the web inventory and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
+Open the web inventory http://[yourhost]:5000 and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
 
 Pause pushes to the affected repository **before previewing**. Wait for any in-flight pushes to finish and resume only after the result appears. Confirmation checks tags and dependencies again. Aliases share one manifest, so use **Delete all tags** to remove them together. Retained manifests protect their dependencies. After a partial or unknown result, review a fresh preview before retrying.
 
@@ -78,7 +81,7 @@ Routine deletes leave the registry online. In **Settings**, the push user can ru
 
 ## Advanced
 
-**HTTPS.** Keep plain HTTP on a trusted LAN or VPN. For public deployments, use the [isolated Caddy configuration](docs/https.md).
+**HTTPS.** Plain HTTP is accepted only from private addresses (loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and IPv6 ULA/link-local); everyone else gets HTTP 403. `/healthz` stays open for monitors. Keep plain HTTP on a trusted LAN or VPN, and for anything public put a TLS proxy in front: bind the port to loopback, set `REQUIRE_HTTPS=1` and point `TRUSTED_PROXY` at the proxy's IP so the forwarded client address and scheme are trusted. With `REQUIRE_HTTPS=1` the health check needs HTTPS too.
 
 **Pull without a password.** Leave `PULL_PASSWORD` unset or empty. Anyone who reaches the port can pull every image. Writes and the web page still need a sign-in. Use it only on a LAN or VPN, or behind HTTPS with appropriate access controls.
 
