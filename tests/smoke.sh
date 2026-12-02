@@ -84,26 +84,27 @@ done
 
 # --- Reads on /v2/ ------------------------------------------------------------
 if [[ "$anonymous_pull" == 1 ]]; then
-    expect 200 "$(request GET /v2/)" "anonymous read allowed without PULL_PASSWORD"
-    expect 200 "$(request HEAD /v2/ --head)" "anonymous HEAD allowed without PULL_PASSWORD"
-    # No challenge is sent, so Docker pulls anonymously rather than with stale
-    # credentials; a client that still sends the publisher's is not refused.
+    expect 401 "$(request GET /v2/)" "registry ping advertises authentication"
+    expect 200 "$(request GET /v2/ -H 'Authorization: Bearer anonymous')" "anonymous token can ping the registry"
+    expect 404 "$(request HEAD /v2/smoke/missing/manifests/missing --head)" "anonymous image reads reach the registry"
     expect 200 "$(request GET /v2/ "${push[@]}")" "publisher can read"
     anon_headers="$(curl -sS --max-time 15 --dump-header - --output /dev/null "$endpoint/v2/" 2>/dev/null)"
-    if grep -qi '^www-authenticate:' <<<"$anon_headers"; then
-        record FAIL "reads are not challenged without PULL_PASSWORD" \
-            "$(smoke_where "$LINENO"): unexpected WWW-Authenticate on an anonymous read"
+    if ! grep -qi '^www-authenticate: Bearer ' <<<"$anon_headers"; then
+        record FAIL "registry ping advertises Bearer authentication" \
+            "$(smoke_where "$LINENO"): expected a Bearer challenge"
         note "headers: $(tr -d '\r' <<<"$anon_headers" | tr '\n' '|')"
         smoke_die
     fi
-    echo "PASS: reads are not challenged without PULL_PASSWORD"
-    record PASS "reads are not challenged without PULL_PASSWORD"
-    # A GET is not challenged, so whatever password a client sends is ignored;
-    # the write below is where a wrong password must still fail.
-    expect 200 "$(request GET /v2/ -u "$push_user:incorrect")" "read ignores credentials when PULL_PASSWORD is unset"
-    expect 401 "$(request POST /v2/smoke/blobs/uploads/ -u "$push_user:incorrect")" "incorrect publisher password cannot start an upload"
+    record PASS "registry ping advertises Bearer authentication"
+    expect 200 "$(request GET /registry/token)" "anonymous clients can get a pull token"
+    expect 401 "$(request GET /registry/token -u "$push_user:incorrect")" "incorrect publisher password cannot get a token"
+    expect 401 "$(request POST /v2/smoke/blobs/uploads/ -H 'Authorization: Bearer anonymous')" "anonymous token cannot start an upload"
+    publisher_token="$(curl -fsS "${push[@]}" "$endpoint/registry/token" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
+    expect 401 "$(request POST /v2/smoke/blobs/uploads/ -H "Authorization: Bearer ${publisher_token}0")" "invalid publisher token cannot start an upload"
+    expect 202 "$(request POST /v2/smoke/blobs/uploads/ -H "Authorization: Bearer $publisher_token")" "publisher token can start an upload"
 else
     expect 401 "$(request GET /v2/)" "anonymous read challenged"
+    expect 404 "$(request GET /registry/token "${push[@]}")" "private registry only uses Basic authentication"
     expect 200 "$(request GET /v2/ "${push[@]}")" "publisher can read"
     expect 401 "$(request GET /v2/ -u "$push_user:incorrect")" "incorrect publisher password rejected"
 fi

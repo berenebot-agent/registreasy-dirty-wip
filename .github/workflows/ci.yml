@@ -65,7 +65,7 @@ jobs:
             -v "$PWD/.ci-data/anonymous:/data" \
             registreasy:test
           for i in {1..30}; do
-            if [[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:15001/v2/)" == 200 ]]; then break; fi
+            if curl -fsS -o /dev/null http://127.0.0.1:15001/healthz; then break; fi
             sleep 1
           done
           env -u PULL_PASSWORD PUSH_PASSWORD=test-push-password \

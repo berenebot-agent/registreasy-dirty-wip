@@ -2,11 +2,13 @@
 """Registry inventory, deletion and health service. Only listens on loopback."""
 import datetime as dt
 import hashlib
+import hmac
 import http.client
 import json
 import os
 import pathlib
 import re
+import secrets
 import sys
 import threading
 import time
@@ -43,6 +45,21 @@ ACCEPT = ", ".join((
 USERS_HTPASSWD = "/run/registreasy/users.htpasswd"
 PUSH_HTPASSWD = "/run/registreasy/push.htpasswd"
 BASIC_RE = re.compile(r"Basic ([A-Za-z0-9+/=]{1,512})")
+REGISTRY_TOKEN_KEY = secrets.token_bytes(32)
+REGISTRY_TOKEN_SECONDS = 3600
+REGISTRY_WRITE_TOKEN_RE = re.compile(r"Bearer ([0-9]{1,12})\.([a-f0-9]{64})", re.IGNORECASE)
+
+
+def sign_registry_expiry(expiry):
+    return hmac.digest(REGISTRY_TOKEN_KEY, expiry.encode("ascii"), "sha256").hex()
+
+
+def valid_registry_write_token(header):
+    match = REGISTRY_WRITE_TOKEN_RE.fullmatch(header or "")
+    if not match:
+        return False
+    expiry, signature = match.groups()
+    return int(expiry) > time.time() and hmac.compare_digest(signature, sign_registry_expiry(expiry))
 
 
 USER_RE = re.compile(r"[a-zA-Z0-9._-]{1,64}")
@@ -84,10 +101,8 @@ def verify_password(user, password, htpasswd):
 def role_for(user, password):
     """'push', 'pull' or None for a username/password pair.
 
-    Anonymous pulls deliberately do not reach this function: they only remove
-    the Basic-auth challenge from unauthenticated reads on /v2/. Every web
-    route and the whole API still need a real account, so browsing the
-    inventory always requires a password.
+    Anonymous pulls and token requests without credentials skip this check.
+    Browsing the inventory always requires a real account.
     """
     if verify_password(user, password, PUSH_HTPASSWD):
         return "push"
@@ -139,7 +154,6 @@ class SessionStore:
             del self.items[key]
 
     def create(self, user, role):
-        import secrets
         token = secrets.token_urlsafe(32)
         at = now()
         with self.lock:
@@ -977,7 +991,25 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/api/") and self.secret_in_query():
             return
-        if path == "/healthz":
+        if path == "/registry/token":
+            header = self.headers.get("Authorization")
+            if header is None:
+                self.as_json(200, {"token": "anonymous", "expires_in": REGISTRY_TOKEN_SECONDS})
+                return
+            pair = parse_basic(header)
+            role = self.check_password(*pair) if pair else None
+            if isinstance(role, tuple):
+                self.as_json(429, {"error": "too_many_failures"}, [("Retry-After", str(role[1]))])
+            elif role == "push":
+                expiry = str(int(time.time()) + REGISTRY_TOKEN_SECONDS)
+                self.as_json(200, {"token": f"{expiry}.{sign_registry_expiry(expiry)}",
+                                   "expires_in": REGISTRY_TOKEN_SECONDS})
+            else:
+                self.as_json(401, {"error": "unauthorized"})
+        elif path == "/registry/write":
+            allowed = valid_registry_write_token(self.headers.get("Authorization"))
+            self.as_json(200 if allowed else 401, {})
+        elif path == "/healthz":
             state = health()
             self.as_json(200 if state["status"] == "ok" else 503, state)
         elif path == "/api/session":

@@ -56,8 +56,8 @@ chmod 0750 /run/registreasy
 
 # Use stdin to avoid leaking plaintext passwords through process arguments.
 # push.htpasswd identifies the publisher; users.htpasswd (every account that
-# may authenticate) guards /v2/ writes. Without a pull password, it holds only
-# the publisher and unauthenticated /v2/ reads skip the challenge entirely.
+# may authenticate) guards Basic-auth writes. Without a pull password, it
+# holds only the publisher.
 printf '%s\n' "$PUSH_PASSWORD" | htpasswd -niB -C 10 "$PUSH_USERNAME" > /run/registreasy/push.htpasswd
 : > /run/registreasy/users.htpasswd
 if [[ -n "${PULL_PASSWORD:-}" ]]; then
@@ -78,8 +78,8 @@ map \$remote_user \$registreasy_role {
 map \$server_port \$registreasy_require_https {
     default $REQUIRE_HTTPS;
 }
-# Without a pull password, unauthenticated reads on /v2/ skip the Basic-auth
-# challenge; writes always challenge and check the publisher.
+# Without a pull password, image reads are public and the registry ping
+# advertises Bearer authentication.
 map \$server_port \$registreasy_pull_auth_required {
     default $PULL_AUTH_REQUIRED;
 }
