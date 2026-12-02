@@ -667,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         if self.scheme() == "https":
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         for name, value in extra:
@@ -893,6 +893,14 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, "text/javascript; charset=utf-8", (ASSETS / "inventory.js").read_bytes())
         elif path == "/inventory.css":
             self.respond(200, "text/css; charset=utf-8", (ASSETS / "inventory.css").read_bytes())
+        elif path in {
+            "/reggie-light.svg", "/reggie-dark.svg", "/favicon.svg", "/favicon.ico",
+            "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png",
+            "/icon-maskable-512.png", "/site.webmanifest",
+        }:
+            mime = {"svg": "image/svg+xml", "ico": "image/x-icon", "png": "image/png",
+                    "webmanifest": "application/manifest+json"}[path.rsplit(".", 1)[1]]
+            self.respond(200, mime, (ASSETS / path[1:]).read_bytes())
         else:
             self.as_json(404, {"error": "not_found"})
 

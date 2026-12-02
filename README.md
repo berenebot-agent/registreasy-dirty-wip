@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="Registreasy logo" width="96">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-banner-dark.png">
+  <img src="docs/assets/readme-banner.png" alt="Registreasy — Push it. Stack it. Pull it.">
+</picture>
 
 # Registreasy
 

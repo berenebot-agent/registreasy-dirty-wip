@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 235 222" width="235" height="222" role="img"><title>Reggie, the registreasy mascot</title><g transform="translate(117.50,118.25) scale(2.0000)"><rect x="-30" y="36" width="16" height="6" fill="#1F3A5F"/>
+<rect x="14" y="36" width="16" height="6" fill="#1F3A5F"/>
+<rect x="-48" y="-48" width="96" height="84" rx="6" fill="#E8702A" stroke="#1F3A5F" stroke-width="2.5"/>
+<path d="M-38 -40V28M-28 -40V28M28 -40V28M38 -40V28" stroke="#B9531A" stroke-width="2.5" fill="none"/>
+<circle cx="-14" cy="-14" r="8" fill="#FFFFFF"/>
+<circle cx="14" cy="-14" r="8" fill="#FFFFFF"/>
+<circle cx="-13" cy="-13" r="4" fill="#1F3A5F"/>
+<circle cx="15" cy="-13" r="4" fill="#1F3A5F"/>
+<path d="M-14 8Q0 22 14 8" stroke="#1F3A5F" stroke-width="3" fill="none" stroke-linecap="round"/>
+<circle cx="-22" cy="8" r="4" fill="#F6B38A"/>
+<circle cx="22" cy="8" r="4" fill="#F6B38A"/>
+<rect x="-48" y="-48" width="8" height="8" fill="#1F3A5F"/>
+<rect x="40" y="-48" width="8" height="8" fill="#1F3A5F"/>
+<rect x="-48" y="28" width="8" height="8" fill="#1F3A5F"/>
+<rect x="40" y="28" width="8" height="8" fill="#1F3A5F"/></g></svg>

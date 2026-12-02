@@ -74,6 +74,11 @@ delete_api() {
         -d '{"repo":"smoke/does-not-exist","preview":true}' "$@"
 }
 
+# Brand assets must be available before sign-in through the public proxy.
+for asset in reggie-light.svg reggie-dark.svg favicon.svg favicon.ico apple-touch-icon.png icon-192.png icon-512.png icon-maskable-512.png site.webmanifest; do
+    expect 200 "$(request GET "/$asset")" "public brand asset $asset"
+done
+
 # --- Reads on /v2/ ------------------------------------------------------------
 if [[ "$anonymous_pull" == 1 ]]; then
     expect 200 "$(request GET /v2/)" "anonymous read allowed without PULL_PASSWORD"
