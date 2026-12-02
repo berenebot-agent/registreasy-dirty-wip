@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests   (no container needed)
 import http.client
 import io
 import json
+import os
 import pathlib
 import sys
 import threading
@@ -277,6 +278,29 @@ class HandlerTest(unittest.TestCase):
         status = self.call("POST", "/api/delete", {"repo": "x", "preview": True},
                            headers={"Authorization": "Basic cHVzaDpwdy1wdXNo", "X-Registreasy-Action": "delete"})[0]
         self.assertEqual(status, 200)
+
+    def test_telemetry_and_feedback_are_open_to_either_account_but_not_anonymous(self):
+        import tempfile, telemetry
+        pull = {"Authorization": "Basic cHVsbDpwdy1wdWxs"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(telemetry, "DATA", pathlib.Path(tmp)), \
+                mock.patch.dict(os.environ, {"DO_NOT_TRACK": ""}):
+            self.assertEqual(self.call("GET", "/api/telemetry")[0], 401)
+            status, _, state = self.call("GET", "/api/telemetry", headers=pull)
+            self.assertEqual((status, state["level"], state["reporting"]), (200, None, False))
+            self.assertEqual(self.call("POST", "/api/telemetry", {"level": 2})[0], 401)
+            self.assertEqual(self.call("POST", "/api/telemetry", {"level": 2}, headers=pull)[0], 403)  # needs action header
+            for bad in (3, "2", True, None):
+                self.assertEqual(self.call("POST", "/api/telemetry", {"level": bad},
+                                           headers={**pull, "X-Registreasy-Action": "telemetry-consent"})[0], 400)
+            status, _, state = self.call("POST", "/api/telemetry", {"level": 1},
+                                         headers={**pull, "X-Registreasy-Action": "telemetry-consent"})
+            self.assertEqual((status, state["level"]), (200, 1))
+            self.assertEqual(self.call("GET", "/api/telemetry", headers=pull)[2]["level"], 1)
+            (pathlib.Path(tmp) / telemetry.STATE).write_text('{"level": 9, "policy_version": 1}')
+            self.assertIsNone(self.call("GET", "/api/telemetry", headers=pull)[2]["level"])  # fails closed
+            fb = {**pull, "X-Registreasy-Action": "feedback"}
+            self.assertEqual(self.call("POST", "/api/feedback", {"type": "bug", "message": ""}, headers=fb)[0], 400)
+            self.assertEqual(self.call("POST", "/api/feedback", {"type": "bug", "message": "hi"}, headers=fb)[0], 503)
 
     def test_registry_size_is_measured_only_on_authenticated_request(self):
         headers = {"Authorization": "Basic cHVsbDpwdy1wdWxs"}

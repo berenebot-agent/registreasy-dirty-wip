@@ -170,8 +170,135 @@ document.querySelector('#timezones').replaceChildren(...zones.map(zone => {
 }));
 settings.addEventListener('click', () => {
   maintenance.showModal();
-  gcStatus.textContent = 'Loading settings…';
-  loadMaintenance();
+  showTab(session?.can_delete ? 'maintenance' : 'privacy');
+  if (session?.can_delete) {
+    gcStatus.textContent = 'Loading settings…';
+    loadMaintenance();
+  }
+  loadTelemetry();
+});
+// --- Settings tabs ---
+const tabs = [...document.querySelectorAll('#maintenance [role=tab]')];
+function showTab(name) {
+  for (const tab of tabs) {
+    const on = tab.dataset.tab === name;
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+    document.querySelector('#' + tab.getAttribute('aria-controls')).hidden = !on;
+  }
+}
+for (const tab of tabs) {
+  tab.addEventListener('click', () => showTab(tab.dataset.tab));
+  tab.addEventListener('keydown', event => {
+    const visible = tabs.filter(t => !t.hidden);
+    const at = visible.indexOf(tab);
+    const next = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!next) return;
+    const target = visible[(at + next + visible.length) % visible.length];
+    showTab(target.dataset.tab);
+    target.focus();
+    event.preventDefault();
+  });
+}
+// --- Telemetry consent (banner + Privacy & Telemetry tab) ---
+const banner = document.querySelector('#telemetry-banner');
+const telStatus = document.querySelector('#tel-status');
+const LEVELS = { 0: 'Disabled', 1: 'Enabled: install count only', 2: 'Enabled: usage metadata' };
+let telemetry = null;
+function previewBlocks(state) {
+  return [['1', 'Count my install'], ['2', 'Share usage metadata']].map(([level, title]) => {
+    const box = el('div', 'tel-preview');
+    box.append(el('strong', '', title), el('pre', '', JSON.stringify(state.previews[level], null, 2)));
+    return box;
+  });
+}
+function renderTelemetry(state) {
+  telemetry = state;
+  const undecided = state.level === null;
+  banner.classList.toggle('hidden', !(undecided && !state.do_not_track && session));
+  for (const body of document.querySelectorAll('[data-preview-body]')) body.replaceChildren(...previewBlocks(state));
+  document.querySelector('#tel-catalog').replaceChildren(...state.catalog.map(m => {
+    const row = el('tr');
+    row.append(el('td', '', m.name), el('td', '', m.kind), el('td', '', m.description));
+    return row;
+  }));
+  document.querySelector('#tel-never').textContent = 'Never collected: ' + state.never_collected;
+  const lines = [undecided ? 'No choice made yet. Nothing is sent.' : LEVELS[state.level] + '.'];
+  if (state.do_not_track) lines.push('DO_NOT_TRACK is set on the server, so nothing is sent whatever you choose.');
+  else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved. Reporting starts once telemetry is available in this build.');
+  telStatus.textContent = lines.join(' ');
+  for (const b of document.querySelectorAll('[data-consent]')) b.setAttribute('aria-pressed', String(String(state.level) === b.dataset.consent));
+}
+function telemetryError(message) {
+  for (const box of document.querySelectorAll('[data-telemetry-error]')) {
+    box.textContent = message || '';
+    box.classList.toggle('hidden', !message);
+  }
+}
+async function loadTelemetry() {
+  const currentSession = session;
+  try {
+    const response = await api('/api/telemetry');
+    if (session !== currentSession) return;
+    if (response.status === 401) return showSignin(EXPIRED);
+    if (!response.ok) throw Error('Telemetry settings unavailable.');
+    renderTelemetry(await response.json());
+  } catch (error) {
+    if (session === currentSession) { telStatus.textContent = error.message; telemetryError(''); }
+  }
+}
+async function chooseTelemetry(level) {
+  const currentSession = session;
+  telemetryError('');
+  try {
+    const response = await api('/api/telemetry', 'POST', 'telemetry-consent', { level });
+    if (session !== currentSession) return;
+    if (response.status === 401) return showSignin(EXPIRED);
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(payload.message || 'Could not save the choice.');
+    renderTelemetry(payload);
+  } catch (error) {
+    if (session === currentSession) telemetryError(error.message);
+  }
+}
+for (const b of document.querySelectorAll('[data-consent]')) b.addEventListener('click', () => chooseTelemetry(Number(b.dataset.consent)));
+// --- Feedback ---
+const feedbackDialog = document.querySelector('#feedback-dialog');
+const feedbackForm = document.querySelector('#feedback-form');
+const feedbackError = document.querySelector('#feedback-error');
+const feedbackSubmit = document.querySelector('#feedback-submit');
+const feedbackThanks = document.querySelector('#feedback-thanks');
+document.querySelector('#feedback-open').addEventListener('click', () => {
+  feedbackForm.hidden = false;
+  feedbackThanks.hidden = true;
+  feedbackError.classList.add('hidden');
+  feedbackDialog.showModal();
+});
+document.querySelector('#feedback-close').addEventListener('click', () => feedbackDialog.close());
+document.querySelector('#feedback-cancel').addEventListener('click', () => feedbackDialog.close());
+feedbackForm.elements.message.addEventListener('input', event => {
+  document.querySelector('#feedback-count').textContent = event.target.value.length.toLocaleString() + ' / 5,000';
+});
+feedbackForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const currentSession = session;
+  feedbackSubmit.disabled = true;
+  feedbackError.classList.add('hidden');
+  const body = Object.fromEntries(new FormData(feedbackForm));
+  try {
+    const response = await api('/api/feedback', 'POST', 'feedback', body);
+    if (response.status === 401) return showSignin(EXPIRED);
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(payload.message || 'Feedback could not be sent.');
+    feedbackForm.reset();
+    document.querySelector('#feedback-count').textContent = '0 / 5,000';
+    feedbackForm.hidden = true;
+    feedbackThanks.hidden = false;
+  } catch (error) {
+    if (session === currentSession) { feedbackError.textContent = error.message; feedbackError.classList.remove('hidden'); }
+  } finally {
+    feedbackSubmit.disabled = false;
+  }
 });
 document.querySelector('#settings-close').addEventListener('click', () => maintenance.close());
 maintenance.addEventListener('close', () => clearTimeout(gcTimer));
@@ -331,6 +458,9 @@ function showSignin(message) {
   registrySize.textContent = '—';
   clearTimeout(gcTimer);
   if (maintenance.open) maintenance.close();
+  if (feedbackDialog.open) feedbackDialog.close();
+  banner.classList.add('hidden');
+  document.querySelector('#feedback-open').classList.add('hidden');
   deleteResult.classList.add('hidden');
   list.replaceChildren();
   app.classList.add('hidden');
@@ -346,7 +476,11 @@ function showApp() {
   app.classList.remove('hidden');
   refresh.classList.remove('hidden');
   signout.classList.remove('hidden');
-  settings.classList.toggle('hidden', !session?.can_delete);
+  settings.classList.remove('hidden');
+  document.querySelector('#feedback-open').classList.remove('hidden');
+  document.querySelector('#tab-maintenance').hidden = !session?.can_delete;
+  document.querySelector('#panel-maintenance').hidden = !session?.can_delete;
+  loadTelemetry();
   measureRegistrySize();
 }
 signinForm.addEventListener('submit', async event => {

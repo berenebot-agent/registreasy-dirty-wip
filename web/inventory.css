@@ -48,3 +48,34 @@ button.danger{background:transparent;color:#b3263e;border:1px solid #e3b4bc}butt
 @media(prefers-color-scheme:dark){.maintenance{background:#172233;color:#e1eaf5;border-color:#2c3b52}}
 .delete-result { text-align: left; overflow-wrap: anywhere; }
 .delete-result ul { margin-bottom: 0; padding-inline-start: 24px; }
+
+/* Telemetry consent, settings tabs, feedback */
+.tabs{display:flex;gap:4px;margin-top:16px;border-bottom:1px solid #dce3ed}
+button.tab{background:transparent;color:inherit;border:0;border-bottom:2px solid transparent;border-radius:0;padding:9px 12px;font-weight:600;opacity:.7}
+button.tab:hover:not(:disabled){background:transparent;opacity:1}
+button.tab[aria-selected=true]{border-bottom-color:#2053af;opacity:1}
+button.link{background:transparent;color:inherit;padding:9px 6px;text-decoration:underline;font-weight:500}
+button.link:hover:not(:disabled){background:transparent;opacity:.75}
+.telemetry-banner{padding:18px 20px;margin-bottom:17px;border:1px solid #c9d6ea;border-radius:10px;background:#eef4fc}
+.telemetry-banner.hidden{display:none}
+.telemetry-banner h2{margin:0 0 8px;font-size:16px}
+.telemetry-choices{margin:0 0 10px;padding-left:18px;line-height:1.5}
+.telemetry-banner details{margin:8px 0}
+.telemetry-actions,.tel-choice{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;align-items:center;margin-top:12px}
+.tel-choice{justify-content:flex-start}
+button[aria-pressed=true]{background:#2053af;color:white;border-color:#2053af}
+.tel-preview{margin-top:10px}
+.tel-preview pre{margin:6px 0 0;padding:10px;overflow:auto;max-height:220px;font-size:12px;border:1px solid #dce3ed;border-radius:8px;background:#f6f8fb}
+.tel-catalog{width:100%;font-size:12px}.tel-catalog td,.tel-catalog th{text-align:left;padding:6px 8px;vertical-align:top}
+.maintenance .table-wrap{max-height:240px;overflow:auto;margin-top:10px}
+.tel-note{font-size:12px;color:#6f7e93}
+.maintenance{max-height:calc(100% - 32px)}
+.feedback-form{display:flex;flex-direction:column;gap:12px;margin-top:14px}
+.feedback-form label{display:flex;flex-direction:column;align-items:stretch;gap:5px}
+.feedback-form input,.feedback-form select,.feedback-form textarea{width:100%;box-sizing:border-box;padding:9px;font:inherit;border:1px solid #c9d6ea;border-radius:8px;background:white;color:inherit}
+.feedback-form small{color:#6f7e93}
+@media(prefers-color-scheme:dark){.tabs{border-color:#2c3b52}.telemetry-banner{background:#172233;border-color:#2c3b52}.tel-preview pre{background:#0d1523;border-color:#2c3b52}.tel-note,.feedback-form small{color:#9dacbf}.feedback-form input,.feedback-form select,.feedback-form textarea{background:#172233;border-color:#33445c}button.tab[aria-selected=true]{border-bottom-color:#9fc4ff}}
+.maintenance{width:min(680px,calc(100% - 32px))}
+.telemetry-banner [data-preview-body]{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.tel-preview pre{max-height:180px}
+a{color:#2053af}@media(prefers-color-scheme:dark){a{color:#9fc4ff}}

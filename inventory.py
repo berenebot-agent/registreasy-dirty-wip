@@ -18,6 +18,7 @@ from graphlib import TopologicalSorter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import maintenance
+import telemetry
 
 REGISTRY = "http://127.0.0.1:5001"
 DATA = pathlib.Path("/data")
@@ -731,15 +732,15 @@ class Handler(BaseHTTPRequestHandler):
             return 403, {"error": "bad_origin", "message": "request origin does not match this host"}
         return None
 
-    def read_json(self):
+    def read_json(self, limit=4096):
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             raise ValueError("Content-Type must be application/json")
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if not 0 < length <= 4096:
-            raise ValueError("body must be 1-4096 bytes of JSON")
+        if not 0 < length <= limit:
+            raise ValueError(f"body must be 1-{limit} bytes of JSON")
         body = json.loads(self.rfile.read(length))
         if not isinstance(body, dict):
             raise ValueError("body must be a JSON object")
@@ -806,12 +807,40 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.as_json(404, {"error": "not_found"})
 
+    def telemetry_post(self, path):
+        """Consent and feedback are open to either account (no push-only check)."""
+        principal, error = self.authenticate()
+        if error:
+            self.as_json(*error)
+            return
+        action = "telemetry-consent" if path == "/api/telemetry" else "feedback"
+        error = self.require_action(action, need_origin=principal["via"] == "session")
+        if error:
+            self.as_json(*error)
+            return
+        try:
+            body = self.read_json(8192 if action == "feedback" else 4096)
+            if action == "feedback":
+                telemetry.send_feedback(body)
+                self.as_json(200, {"sent": True})
+            else:
+                self.as_json(200, telemetry.set_consent(body))
+        except ValueError as exc:
+            self.as_json(400, {"error": "bad_request", "message": str(exc)[:150]})
+        except RuntimeError:
+            self.as_json(503, {"error": "feedback_unavailable", "message": "Feedback submission is unavailable. Please use email or GitHub."})
+        except OSError:
+            self.as_json(503, {"error": "telemetry_unavailable", "message": "Could not save the choice."})
+
     def do_POST(self):
         if self.secret_in_query():
             return
         path = urllib.parse.urlsplit(self.path).path
         if path == "/api/session":
             self.sign_in()
+            return
+        if path in ("/api/telemetry", "/api/feedback"):
+            self.telemetry_post(path)
             return
         if path not in ("/api/delete", "/api/maintenance"):
             self.as_json(404, {"error": "not_found"})
@@ -864,6 +893,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.as_json(*error)
                 return
             self.as_json(200, self.session_view(principal))
+        elif path == "/api/telemetry":
+            _, error = self.authenticate()
+            self.as_json(*(error or (200, telemetry.view())))
         elif path == "/api/maintenance":
             principal, error = self.authenticate()
             if error:

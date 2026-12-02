@@ -19,6 +19,7 @@
   <div class="header-right">
     <div class="status"><span id="status-dot" class="dot loading"></span><span id="status-text">Checking health…</span></div>
     <button id="refresh" type="button" class="hidden">↻ Refresh</button>
+    <button id="feedback-open" type="button" class="ghost hidden" aria-haspopup="dialog">Feedback</button>
     <button id="settings" type="button" class="ghost hidden">Settings</button>
     <button id="signout" type="button" class="ghost hidden">Sign out</button>
   </div>
@@ -47,22 +48,71 @@
   <div class="stat"><small>Registry size</small><strong id="registry-size" aria-live="polite">—</strong></div>
   <div class="stat"><small>Last checked</small><strong id="last-checked" class="time">—</strong></div>
 </section>
+<section id="telemetry-banner" class="telemetry-banner hidden" aria-labelledby="telemetry-banner-title">
+  <h2 id="telemetry-banner-title">Help improve Registreasy</h2>
+  <ul class="telemetry-choices">
+    <li><b>Count my install:</b> sends only a random install ID and basic technical details (app version, platform). No usage numbers.</li>
+    <li><b>Share usage metadata:</b> adds registry size and activity counts and error counts. Never image names, tags, usernames, passwords or addresses.</li>
+  </ul>
+  <details><summary>Preview what each option sends</summary><div data-preview-body></div></details>
+  <p class="form-error hidden" data-telemetry-error role="alert"></p>
+  <div class="telemetry-actions">
+    <button type="button" class="link" data-consent="0">Don’t share data</button>
+    <button type="button" class="ghost" data-consent="1">Count my install</button>
+    <button type="button" class="ghost" data-consent="2">Share usage metadata</button>
+  </div>
+</section>
 <dialog id="maintenance" class="maintenance" aria-labelledby="settings-title">
   <div class="settings-heading"><h2 id="settings-title">Settings</h2><button id="settings-close" type="button" class="ghost" aria-label="Close settings">Close</button></div>
-  <h3>Garbage collection</h3>
-  <form id="gc-form">
-    <fieldset id="gc-fields" disabled>
-      <legend class="filter-label">Daily maintenance</legend>
-      <label class="gc-toggle"><input id="gc-enabled" type="checkbox"> Enable scheduled collection</label>
-      <label>Time <input id="gc-time" type="time" required value="03:00"></label>
-      <label for="gc-timezone">Time zone</label>
-      <input id="gc-timezone" list="timezones" autocomplete="off" spellcheck="false" required placeholder="e.g. Australia/Perth">
-      <datalist id="timezones"></datalist>
-      <button type="submit">Save schedule</button>
-      <button id="gc-run" type="button" class="secondary">Run now</button>
-    </fieldset>
+  <div class="tabs" role="tablist" aria-label="Settings sections">
+    <button id="tab-maintenance" type="button" class="tab" role="tab" aria-selected="true" aria-controls="panel-maintenance" data-tab="maintenance">Maintenance</button>
+    <button id="tab-privacy" type="button" class="tab" role="tab" aria-selected="false" aria-controls="panel-privacy" data-tab="privacy" tabindex="-1">Privacy &amp; Telemetry</button>
+  </div>
+  <div id="panel-maintenance" role="tabpanel" aria-labelledby="tab-maintenance">
+    <h3>Garbage collection</h3>
+    <form id="gc-form">
+      <fieldset id="gc-fields" disabled>
+        <legend class="filter-label">Daily maintenance</legend>
+        <label class="gc-toggle"><input id="gc-enabled" type="checkbox"> Enable scheduled collection</label>
+        <label>Time <input id="gc-time" type="time" required value="03:00"></label>
+        <label for="gc-timezone">Time zone</label>
+        <input id="gc-timezone" list="timezones" autocomplete="off" spellcheck="false" required placeholder="e.g. Australia/Perth">
+        <datalist id="timezones"></datalist>
+        <button type="submit">Save schedule</button>
+        <button id="gc-run" type="button" class="secondary">Run now</button>
+      </fieldset>
+    </form>
+    <p id="gc-status" role="status"></p>
+  </div>
+  <div id="panel-privacy" role="tabpanel" aria-labelledby="tab-privacy" hidden>
+    <h3>Telemetry</h3>
+    <p id="tel-status" role="status">Loading…</p>
+    <div class="tel-choice" role="group" aria-label="Telemetry choice">
+      <button type="button" class="ghost" data-consent="1">Count my install</button>
+      <button type="button" class="ghost" data-consent="2">Share usage metadata</button>
+      <button type="button" class="ghost" data-consent="0">Disable telemetry</button>
+    </div>
+    <p class="form-error hidden" data-telemetry-error role="alert"></p>
+    <h3>What each option sends</h3>
+    <div data-preview-body></div>
+    <h3>Usage metadata fields</h3>
+    <div class="table-wrap"><table class="tel-catalog"><thead><tr><th>Field</th><th>Type</th><th>Meaning</th></tr></thead><tbody id="tel-catalog"></tbody></table></div>
+    <p id="tel-never" class="tel-note"></p>
+    <p class="tel-note">Collector: telemetry.hgolabs.com. <a href="https://github.com/dellarb/registreasy" target="_blank" rel="noopener noreferrer">Details on GitHub ↗</a></p>
+  </div>
+</dialog>
+<dialog id="feedback-dialog" class="maintenance" aria-labelledby="feedback-title">
+  <div class="settings-heading"><h2 id="feedback-title">Feedback</h2><button id="feedback-close" type="button" class="ghost" aria-label="Close feedback">Close</button></div>
+  <p class="tel-note">Email <a href="mailto:registreasy@hgolabs.com">registreasy@hgolabs.com</a> or open an issue on <a href="https://github.com/dellarb/registreasy" target="_blank" rel="noopener noreferrer">GitHub ↗</a>. Or send it from here:</p>
+  <form id="feedback-form" class="feedback-form" autocomplete="off">
+    <label>Category <select name="type"><option value="general">General feedback</option><option value="feature_request">Feature request</option><option value="bug">Bug report</option></select></label>
+    <label>Subject <small>(optional)</small><input name="subject" type="text" maxlength="200"></label>
+    <label>Message <textarea name="message" rows="6" maxlength="5000" required></textarea><small id="feedback-count">0 / 5,000</small></label>
+    <label>Reply email <small>(optional, only if you would like a reply)</small><input name="reply_email" type="email" maxlength="254"></label>
+    <p class="form-error hidden" id="feedback-error" role="alert"></p>
+    <div class="tel-choice"><button type="button" class="ghost" id="feedback-cancel">Cancel</button><button type="submit" id="feedback-submit">Submit feedback</button></div>
   </form>
-  <p id="gc-status" role="status"></p>
+  <p id="feedback-thanks" role="status" hidden>Thanks, your feedback was sent.</p>
 </dialog>
 <div id="delete-result" class="notice delete-result hidden" role="status"></div>
 <label for="filter" class="filter-label">Filter repositories or tags</label>
