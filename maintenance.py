@@ -16,6 +16,7 @@ LOCK = pathlib.Path("/run/registreasy/gc.lock")
 STATE = ".registreasy-maintenance.json"
 JOB = ".registreasy-gc-job.json"
 PENDING = ".registreasy-gc-pending"
+INDEX_CHILDREN = ".registreasy-gc-index-children.json"
 DEFAULTS = {"enabled": False, "time": "03:00"}
 
 
@@ -166,6 +167,7 @@ def finish(outcome):
     state["last_run"] = {**job, "outcome": outcome, "finished_at": utc_now().isoformat()}
     save(STATE, state)
     if outcome == "completed":
+        (DATA / INDEX_CHILDREN).unlink(missing_ok=True)
         (DATA / PENDING).unlink(missing_ok=True)
     (DATA / JOB).unlink()
 

@@ -10,7 +10,7 @@
 
 - **One container, one port, one data folder.** Back up `./data` and keep your deployment configuration and credentials with it.
 - **Simple users that match how you work.** Two accounts, and exactly that much.
-- **See what you have.** A web page lists every repository and tag, and previews deletes before you confirm.
+- **See what you have.** A web page lists tagged images by repository and previews deletes before you confirm.
 
 | Account | Can do |
 | --- | --- |
@@ -29,7 +29,7 @@ services:
     image: ghcr.io/dellarb/registreasy:latest
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5000:5000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-5000}:5000"
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
       PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit to allow pulls with no password
@@ -45,7 +45,7 @@ docker compose up -d
 
 ## Push and pull
 
-Any machine that can reach the registry can pull. Only the push account can publish.
+The quick start binds to `127.0.0.1`, so only clients on the registry host can connect. For pulls and pushes from another machine on a trusted LAN or VPN, set `BIND_ADDRESS` in the Compose project's `.env` to the registry host's LAN or VPN IP (for example, `192.168.1.10`) and run `docker compose up -d`. Set `PORT` in the same file if you want a host port other than `5000`. Use that IP and port on the client. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
 
 ```bash
 docker pull alpine:3.22
@@ -91,6 +91,7 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 | `PUSH_PASSWORD` | required | Push user password |
 | `PULL_PASSWORD` | unset (anonymous pulls) | Pull user password; set it to require authenticated pulls |
 | `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
+| `BIND_ADDRESS` / `PORT` | `127.0.0.1` / `5000` | Compose host bind address and published port |
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
 | `TZ` | `UTC` | Default IANA timezone for scheduled garbage collection; a timezone saved in Settings takes precedence |

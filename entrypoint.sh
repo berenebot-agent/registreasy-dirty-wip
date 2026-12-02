@@ -161,6 +161,24 @@ wait_for_gc_lock() {
     done
 }
 
+run_gc_step() {
+    if (( SECONDS >= gc_deadline )); then
+        outcome=timed_out
+        return
+    fi
+    "$@" 9>&- &
+    gc_pid=$!
+    if ! wait_for_exit "$gc_pid" "$((gc_deadline - SECONDS))"; then
+        stop_process "$gc_pid" || exit 1
+        outcome=timed_out
+    elif wait "$gc_pid"; then
+        outcome=completed
+    else
+        outcome=failed
+    fi
+    unset gc_pid
+}
+
 cleanup() {
     trap - EXIT INT TERM
     if [[ -n "${gc_pid:-}" ]]; then
@@ -195,26 +213,25 @@ while kill -0 "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null; do
         if [[ "$outcome" != drain_timeout ]]; then
             # A disconnected client can leave its delete handler running.
             if wait_for_gc_lock; then
+                gc_deadline=$((SECONDS + GC_TIMEOUT_SECONDS))
+                outcome=completed
+                if [[ -f /data/.registreasy-gc-index-children.json ]]; then
+                    gc_log 'requests drained; checking untagged children of deleted indexes'
+                    run_gc_step python3 /opt/registreasy/inventory.py prune-index-children
+                fi
+                # Reap the registry even after a timed-out DELETE before reopening traffic.
                 gc_log 'requests drained; stopping registry'
                 kill -TERM "$registry_pid" 2>/dev/null || exit 1
                 wait_for_exit "$registry_pid" 5 || exit 1
                 wait "$registry_pid" || true
-                gc_log 'registry stopped; starting garbage collection'
-                # Keep untagged manifests: multi-platform indexes can refer to them.
-                (
-                    mkdir -p /data/docker/registry/v2/{repositories,blobs} &&
-                        exec registry garbage-collect /etc/distribution/config.yml
-                ) 9>&- &
-                gc_pid=$!
-                if ! wait_for_exit "$gc_pid" "$GC_TIMEOUT_SECONDS"; then
-                    stop_process "$gc_pid" || exit 1
-                    outcome=timed_out
-                elif wait "$gc_pid"; then
-                    outcome=completed
-                else
-                    outcome=failed
+                if [[ "$outcome" == completed ]]; then
+                    gc_log 'registry stopped; starting garbage collection'
+                    if mkdir -p /data/docker/registry/v2/{repositories,blobs}; then
+                        run_gc_step registry garbage-collect /etc/distribution/config.yml
+                    else
+                        outcome=failed
+                    fi
                 fi
-                unset gc_pid
                 registry serve /etc/distribution/config.yml 9>&- &
                 registry_pid=$!
             fi

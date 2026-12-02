@@ -16,6 +16,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from graphlib import TopologicalSorter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
 import maintenance
 import telemetry
@@ -401,11 +402,11 @@ def inventory():
         except LimitExceeded:
             raise
         except (OSError, ValueError):
-            # e.g. a repository whose manifests were all deleted, or upload-only
-            # leftovers: report it rather than failing the whole inventory.
             tags, error = [], "tags_unavailable"
         if error:
             telemetry.count("tags_unavailable")
+        elif not tags:
+            continue
         tag_count += len(tags)
         if tag_count > MAX_ITEMS:
             raise LimitExceeded("Registry exceeds inventory limit")
@@ -458,6 +459,11 @@ def tag_digests(repo, tags):
     return digests
 
 
+class ManifestLinks(NamedTuple):
+    children: set[str]
+    references: set[str]
+
+
 def manifest_dependencies(encoded, digest):
     manifest, _ = request(f"/v2/{encoded}/manifests/{digest}", ACCEPT)
     if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
@@ -465,36 +471,78 @@ def manifest_dependencies(encoded, digest):
     descriptors = manifest.get("manifests", [])
     if not isinstance(descriptors, list):
         raise ValueError("Could not inspect manifest dependencies")
-    if "subject" in manifest:
-        descriptors = [*descriptors, manifest["subject"]]
-    for descriptor in descriptors:
+    subject = [manifest["subject"]] if "subject" in manifest else []
+    for descriptor in descriptors + subject:
         if not isinstance(descriptor, dict) or not DIGEST_RE.fullmatch(str(descriptor.get("digest", ""))):
             raise ValueError("Could not inspect a manifest dependency")
-    return {descriptor["digest"] for descriptor in descriptors}
+    children = {descriptor["digest"] for descriptor in descriptors}
+    return ManifestLinks(children, children | {descriptor["digest"] for descriptor in subject})
 
 
-def delete_order(repo, encoded, selected):
+def manifest_graph(repo, encoded):
     revisions = DATA / "docker/registry/v2/repositories" / repo / "_manifests/revisions/sha256"
-    all_digests = set()
-    for revision in revisions.iterdir():
+    try:
+        paths = list(revisions.iterdir())
+    except FileNotFoundError:
+        paths = []
+    digests = []
+    for revision in paths:
         digest = "sha256:" + revision.name
         if DIGEST_RE.fullmatch(digest) and (revision / "link").is_file():
-            all_digests.add(digest)
-            if len(all_digests) > MAX_ITEMS:
+            digests.append(digest)
+            if len(digests) > MAX_ITEMS:
                 raise LimitExceeded("Repository exceeds the manifest inspection limit")
-    if not selected <= all_digests:
-        raise Conflict("registry changed since the preview; review the new plan and try again")
-    # Delete indexes and other referring manifests before their dependencies.
-    order = TopologicalSorter({digest: () for digest in sorted(selected)})
     with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-        digests = sorted(all_digests)
         dependencies = pool.map(lambda digest: manifest_dependencies(encoded, digest), digests)
-        for digest, references in zip(digests, dependencies):
-            for target in sorted(references & selected):
-                if digest not in selected:
-                    raise ValueError(f"Manifest {target} is referenced by retained manifest {digest}")
-                order.add(target, digest)
+        return dict(zip(digests, dependencies))
+
+
+def reachable(graph, roots, *, children_only=False, stop=()):
+    seen = set(stop)
+    pending = list(roots)
+    while pending:
+        digest = pending.pop()
+        if digest in graph and digest not in seen:
+            seen.add(digest)
+            links = graph[digest]
+            pending.extend((links.children if children_only else links.references) - seen)
+    return seen.difference(stop)
+
+
+def delete_order(graph, selected):
+    # Delete referring manifests before their dependencies.
+    order = TopologicalSorter({digest: () for digest in sorted(selected)})
+    for digest in sorted(graph):
+        for target in sorted(graph[digest].references & selected):
+            if digest not in selected:
+                raise ValueError(f"Manifest {target} is referenced by retained manifest {digest}")
+            order.add(target, digest)
     return list(order.static_order())
+
+
+def repository_tags(encoded):
+    try:
+        return paged(f"/v2/{encoded}/tags/list", "tags")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return []
+
+
+def prune_index_children():
+    # The supervisor has drained public traffic and holds the maintenance lock.
+    queue = maintenance.read(maintenance.INDEX_CHILDREN, {})
+    for repo, digests in queue.items():
+        encoded = urllib.parse.quote(repo, safe="/")
+        graph = manifest_graph(repo, encoded)
+        candidates = graph.keys() & set(digests)
+        if not candidates:
+            continue
+        tagged = set(tag_digests(repo, repository_tags(encoded)).values())
+        retained = reachable(graph, (graph.keys() - candidates) | tagged)
+        for digest in delete_order(graph, candidates - retained):
+            if remove_manifest(encoded, digest) != "deleted":
+                raise RuntimeError(f"Could not remove untagged index child {repo}@{digest}")
 
 
 def delete_images(body):
@@ -518,12 +566,7 @@ def delete_images(body):
 
 def delete_tagged_manifests(repo, tag, preview, expected_plan):
     encoded = urllib.parse.quote(repo, safe="/")
-    try:
-        tags = paged(f"/v2/{encoded}/tags/list", "tags")
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise
-        tags = []
+    tags = repository_tags(encoded)
     if not tags or (tag is not None and tag not in tags):
         if not preview:
             raise Conflict("registry changed since the preview; review the new plan and try again")
@@ -539,7 +582,11 @@ def delete_tagged_manifests(repo, tag, preview, expected_plan):
         if aliases:
             raise ValueError("This manifest also has tags: " + ", ".join(aliases))
         removed_tags = [tag]
-    remove_digests = delete_order(repo, encoded, {digests[t] for t in removed_tags})
+    graph = manifest_graph(repo, encoded)
+    selected = {digests[t] for t in removed_tags}
+    if not selected <= graph.keys():
+        raise Conflict("registry changed since the preview; review the new plan and try again")
+    remove_digests = delete_order(graph, selected)
     result = {
         "repository": repo,
         "scope": "repository" if tag is None else "tag",
@@ -558,6 +605,10 @@ def delete_tagged_manifests(repo, tag, preview, expected_plan):
     pending = DATA / maintenance.PENDING
     was_pending = pending.exists()
     pending.touch()
+    children = reachable(graph, selected, children_only=True, stop=set(digests.values()) - selected) - selected
+    if children:
+        queue = maintenance.read(maintenance.INDEX_CHILDREN, {})
+        maintenance.save(maintenance.INDEX_CHILDREN, {**queue, repo: sorted(children | set(queue.get(repo, [])))})
     outcomes = []
     for digest in remove_digests:
         if outcomes and outcomes[-1]["status"] != "deleted":
@@ -1000,6 +1051,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["prune-index-children"]:
+        prune_index_children()
+        sys.exit(0)
     threading.Thread(target=maintenance.run_scheduler, daemon=True).start()
     telemetry.start()
     try:

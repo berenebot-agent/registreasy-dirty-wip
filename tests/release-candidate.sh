@@ -32,7 +32,7 @@ trap 'cleanup "$?"' EXIT
 export PUSH_PASSWORD="$(openssl rand -hex 24)" PULL_PASSWORD="$(openssl rand -hex 24)"
 sed -n '/^```yaml$/,/^```$/p' "$root/README.md" | sed '1d; /^```$/,$d' |
     sed -e "s|^    image: .*|    image: $image|" \
-        -e 's|127.0.0.1:5000:5000|127.0.0.1::5000|' \
+        -e 's|"${BIND_ADDRESS:-127.0.0.1}:${PORT:-5000}:5000"|"127.0.0.1::5000"|' \
         -e "s|replace-with-a-long-random-push-password|$PUSH_PASSWORD|" \
         -e "s|replace-with-a-long-random-pull-password|$PULL_PASSWORD|" > "$work/source/compose.yaml"
 cp "$work/source/compose.yaml" "$work/restore/compose.yaml"
@@ -155,6 +155,35 @@ for path in "manifests/$remove_digest" "blobs/$remove_blob"; do
     [[ "$(curl -sS "${push[@]}" -X DELETE -w '%{http_code}' -o /dev/null "$endpoint/v2/test/remove/$path")" == 403 ]]
 done
 
+# Buildx pushes an index whose image and provenance manifests have no tags.
+mkdir "$work/index"
+printf 'FROM scratch\nCOPY payload /payload\n' > "$work/index/Dockerfile"
+head -c 1048576 /dev/urandom > "$work/index/payload"
+index_ref="$registry/test/index:one"
+docker buildx build --builder default --provenance=true --push -t "$index_ref" "$work/index"
+accept_index='Accept: application/vnd.oci.image.index.v1+json'
+accept_manifest='Accept: application/vnd.oci.image.manifest.v1+json'
+curl -fsS "${push[@]}" -H "$accept_index" "$endpoint/v2/test/index/manifests/one" > "$work/buildx-index.json"
+mapfile -t index_children < <(python3 -c '
+import json, sys
+manifests = json.load(sys.stdin)["manifests"]
+assert len(manifests) == 2
+manifests.sort(key=lambda m: m["platform"]["os"] == "unknown")
+for manifest in manifests:
+    print(manifest["digest"])
+' < "$work/buildx-index.json")
+[[ "${#index_children[@]}" == 2 ]]
+index_blob="$(curl -fsS "${push[@]}" -H "$accept_manifest" \
+    "$endpoint/v2/test/index/manifests/${index_children[0]}" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["layers"][0]["digest"])')"
+curl -fsS "${push[@]}" -H "$accept_manifest" "$endpoint/v2/test/index/manifests/${index_children[1]}" > /dev/null
+[[ "$(delete '{"repo":"test/index","tag":"one","preview":true}')" == 200 ]]
+plan="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["plan_id"])' < "$work/delete.json")"
+[[ "$(delete "{\"repo\":\"test/index\",\"tag\":\"one\",\"plan_id\":\"$plan\"}")" == 200 ]]
+python3 -c 'import json,sys; assert json.load(sys.stdin)["outcome"] == "confirmed"' < "$work/delete.json"
+index_blob_path="/data/docker/registry/v2/blobs/sha256/${index_blob:7:2}/${index_blob:7}/data"
+"${source_compose[@]}" exec -T registreasy test -f "$index_blob_path"
+
 [[ "$(delete '{"repo":"test/remove","preview":true}')" == 200 ]]
 plan="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["plan_id"])' < "$work/delete.json")"
 extra_ref="$registry/test/remove:extra"
@@ -245,6 +274,16 @@ docker pull "$registry/test/retain:multi"
 run_gc
 blob_path="/data/docker/registry/v2/blobs/sha256/${remove_blob:7:2}/${remove_blob:7}/data"
 "${source_compose[@]}" exec -T registreasy test ! -e "$blob_path"
+"${source_compose[@]}" exec -T registreasy test ! -e "$index_blob_path"
+for child in "${index_children[@]}"; do
+    [[ "$(curl -sS "${push[@]}" -H "$accept_manifest" -w '%{http_code}' -o /dev/null "$endpoint/v2/test/index/manifests/$child")" == 404 ]]
+done
+curl -fsS "${push[@]}" "$endpoint/api/inventory" | python3 -c '
+import json, sys
+inventory = json.load(sys.stdin)
+assert inventory["repository_count"] == 1 and inventory["tag_count"] == 2, inventory
+assert [repo["name"] for repo in inventory["repositories"]] == ["test/retain"], inventory
+'
 
 start_restore() {
     "${restore_compose[@]}" up -d --pull never

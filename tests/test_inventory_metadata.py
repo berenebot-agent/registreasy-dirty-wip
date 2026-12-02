@@ -72,6 +72,17 @@ class ManifestMetadataTest(unittest.TestCase):
 
 
 class InventoryCacheTest(unittest.TestCase):
+    def test_only_tagged_or_unavailable_repositories_are_listed(self):
+        missing = urllib.error.HTTPError("", 404, "", {}, None)
+        with mock.patch.object(inventory, "paged", side_effect=[
+            ["tagged", "empty", "missing", "unavailable"], ["one"], [], missing, OSError(),
+        ]), mock.patch.object(inventory, "tag_entry", return_value={"tag": "one", "tag_updated_at": None}):
+            result = inventory.inventory()
+        self.assertEqual(result["repository_count"], 2)
+        self.assertEqual(result["tag_count"], 1)
+        self.assertEqual({entry["name"]: entry.get("error") for entry in result["repositories"]},
+                         {"tagged": None, "unavailable": "tags_unavailable"})
+
     def test_cache_lifetime_starts_after_refresh_finishes(self):
         values = [{"repositories": []}, {"repositories": ["repo"]}]
         with mock.patch.object(inventory, "CACHE", {"at": 0, "data": None}), \
@@ -113,9 +124,12 @@ class DeleteCollectionTest(unittest.TestCase):
         self.references = {}
         self.enterContext(mock.patch.object(inventory, "paged", side_effect=lambda *_: list(self.tags)))
         self.enterContext(mock.patch.object(inventory, "tag_digests", side_effect=lambda *_: self.tags))
-        self.enterContext(mock.patch.object(inventory, "manifest_dependencies",
-                                           side_effect=lambda _, digest: self.references.get(digest, set())))
+        self.enterContext(mock.patch.object(inventory, "request", side_effect=self.manifest))
         self.revision(self.child)
+
+    def manifest(self, path, _):
+        children = self.references.get(path.rsplit("/", 1)[-1], set())
+        return {"schemaVersion": 2, "manifests": [{"digest": child} for child in children]}, {}
 
     def revision(self, digest):
         path = self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / digest[7:]
@@ -172,6 +186,28 @@ class DeleteCollectionTest(unittest.TestCase):
         self.assertEqual([row["status"] for row in result["outcomes"]], ["deleted", "unknown", "unattempted"])
         self.assertTrue(marker.exists())
         self.assertFalse(inventory.maintenance.active())
+
+    def test_index_cleanup_rechecks_tags_and_retained_references(self):
+        nested, shared, retagged, retained, by_digest = ("sha256:" + c * 64 for c in "def01")
+        self.tags = {"latest": self.index}
+        for digest in (self.index, nested, shared, retagged, retained, by_digest):
+            self.revision(digest)
+        self.references.update({self.index: {nested}, nested: {self.child, shared, retagged}, retained: {shared}})
+
+        def remove(_, digest):
+            revision = self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / digest[7:]
+            (revision / "link").unlink()
+            return "deleted"
+
+        with mock.patch.object(inventory, "remove_manifest", side_effect=remove) as deletion:
+            self.assertTrue(self.confirm(self.preview())["deleted"])
+            self.assertEqual(deletion.call_args_list, [mock.call("team", self.index)])
+            self.tags = {"new": retagged}
+            inventory.prune_index_children()
+            self.assertEqual(deletion.call_args_list, [mock.call("team", digest) for digest in
+                                                      (self.index, nested, self.child)])
+            inventory.prune_index_children()
+            self.assertEqual(deletion.call_count, 3)
 
     def test_http_error_and_timeout_have_distinct_outcomes(self):
         for effect, status in ((urllib.error.HTTPError("", 404, "", {}, None), "refused"),
