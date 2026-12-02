@@ -20,25 +20,25 @@ Columns:
 - **Build date** comes from the image's OCI/Docker metadata. Some images don't have one.
 - **Updated** is the modification time of the tag's file on disk, only an approximation of the last push.
 
-The inventory is cached for up to 20 seconds and lists up to 2,000 repositories and tags.
+The inventory is cached for up to 20 seconds. It explains when the registry exceeds its limit of 2,000 repositories or 2,000 tags. Docker access continues to work.
 
 ## Deleting images
 
 Sign in as the push user. Repositories with tags have **Delete all tags**, and each tag has **Delete**. Both show what will be removed, then ask you to confirm.
 
-Deleting a tag deletes its manifest. Any other tag pointing at the same digest is removed with it, and the preview lists those tags.
+A single-tag delete is refused if other tags point at the same digest. **Delete all tags** includes those aliases in the preview. Retained manifests, including untagged indexes, protect the manifests they reference. The service inspects up to 2,000 manifest revisions in a repository before deleting.
 
-Pause pushes to the affected repository before opening the preview and resume after the delete completes. The server checks the plan again at confirmation, but a push can still change tags while the delete is running.
-
-After the last tag is deleted, the tagless repository can still appear. Use **Delete repository** to remove its metadata, including untagged manifests. Nested repositories are preserved. An in-progress upload prevents deletion.
+Pause pushes to the affected repository before previewing and resume after the delete finishes. Confirmation checks the current tags and dependencies again. The result lists which digests were deleted, refused, unknown, or unattempted. Review a fresh preview after a partial or unknown outcome. Empty repository entries can remain visible after the last tag is deleted.
 
 ## Reclaim disk space
 
-A confirmed delete queues garbage collection. The registry briefly stops accepting connections, finishes requests already underway, stops, collects unused data, and starts again. A push interrupted between requests can fail and need a retry, and pulls may also be interrupted. If collection fails it is retried; a pending collection survives container restarts. Untagged manifests are kept because multi-platform images can refer to them.
+Normal deletes leave the registry online. As the push user, open **Garbage collection settings** to change or disable the daily maintenance window. It defaults to **03:00 UTC** and runs when cleanup is pending. Set `TZ` to an IANA name such as `Australia/Perth` to use local time. A missed window waits until the next day. A repeated clock time runs at most once per day.
+
+**Run now** starts an offline collection even when the schedule is disabled. During collection, registry access is briefly unavailable and pushes or pulls may need to be retried. Collection retains untagged manifests. After a failure the registry comes back online and pending work can run at the next window or on demand. The panel records the last result across restarts.
 
 Events go to the container log (`docker compose logs registreasy`) and to syslog when `/dev/log` is available. To forward to host syslog, configure Docker's syslog logging driver for the service.
 
-To collect manually, stop the registry first, from the folder holding your compose file:
+For offline CLI maintenance, first stop the registry from the directory holding the Compose file.
 
 ```bash
 docker compose stop
@@ -48,6 +48,12 @@ docker compose start
 ```
 
 Add `--dry-run` after `garbage-collect` to preview.
+
+## Cold backup and restore
+
+Stop the registry with `docker compose stop` and back up the entire mounted `./data` directory, including hidden files. Store the Compose configuration and credentials securely as well. Start the source again when the copy finishes.
+
+To restore, keep the target stopped and extract the backup into an empty `./data` directory, preserving permissions. Start the same pinned image with the saved configuration and verify health and pulls by digest. Test this on a separate instance before relying on a backup.
 
 ## Compose in this repository
 

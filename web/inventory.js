@@ -3,6 +3,14 @@ const list = document.querySelector('#repositories');
 const notice = document.querySelector('#notice');
 const filter = document.querySelector('#filter');
 const refresh = document.querySelector('#refresh');
+const maintenance = document.querySelector('#maintenance');
+const gcForm = document.querySelector('#gc-form');
+const gcFields = document.querySelector('#gc-fields');
+const gcEnabled = document.querySelector('#gc-enabled');
+const gcTime = document.querySelector('#gc-time');
+const gcStatus = document.querySelector('#gc-status');
+const deleteResult = document.querySelector('#delete-result');
+let gcTimer;
 let inventory = null;
 // The server holds the session; the browser only has an HttpOnly cookie this
 // script cannot read. The password is sent once, to sign in, and never stored.
@@ -14,11 +22,11 @@ const signinForm = document.querySelector('#signin-form');
 const signinError = document.querySelector('#signin-error');
 const signinSubmit = document.querySelector('#signin-submit');
 
-function formatted(value) {
+function formatted(value, timeZone) {
   if (!value) return 'Unavailable';
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? 'Unavailable'
-    : new Intl.DateTimeFormat(undefined, { year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' }).format(parsed);
+    : new Intl.DateTimeFormat(undefined, { year:'numeric', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', timeZone }).format(parsed);
 }
 function el(name, className, value) {
   const item = document.createElement(name);
@@ -42,8 +50,11 @@ async function callDelete(body) {
   const response = await api('/api/delete', 'POST', 'delete', body);
   const payload = await response.json().catch(() => ({}));
   if (response.status === 401) { showSignin(EXPIRED); throw Error('signed out'); }
-  if (response.status === 429) throw Error('Too many requests; wait a few seconds and try again.');
-  if (!response.ok) throw Error(payload.message || payload.error || ('HTTP ' + response.status));
+  if (!response.ok || typeof payload.preview !== 'boolean') {
+    const error = Error(payload.message || payload.error || ('Delete request returned HTTP ' + response.status));
+    error.definite = response.status < 500 && !response.ok;
+    throw error;
+  }
   return payload;
 }
 function showNotice(message, isError) {
@@ -51,41 +62,112 @@ function showNotice(message, isError) {
   notice.classList.toggle('error', !!isError);
   notice.classList.remove('hidden');
 }
-let toastTimer;
-function showToast(message, isError) {
-  let t = document.querySelector('#toast');
-  if (!t) { t = document.createElement('div'); t.id = 'toast'; t.setAttribute('role', 'status'); document.body.appendChild(t); }
-  t.textContent = message;
-  t.className = 'show' + (isError ? ' error' : '');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 5000);
-}
 function describe(plan) {
-  if (plan.scope === 'empty_repository') return 'Delete empty repository ' + plan.repository + '?\n\nIts untagged manifests and repository metadata will be removed. Pause pushes until deletion completes. Garbage collection will briefly interrupt registry access.';
-  const tagList = plan.tags.join(', ');
-  const scope = plan.scope === 'repository'
-    ? 'all tags in ' + plan.repository
-    : plan.repository + ':' + plan.tag;
-  const extra = plan.tags.length > 1 && plan.scope === 'tag'
-    ? '\n\nThis manifest is also tagged: ' + tagList + '. Those tags will be removed too.' : '';
-  return 'Delete ' + scope + '?\n\nRemoves manifest(s): ' + plan.digests.length + '.' + extra
-    + '\nTags affected: ' + tagList
-    + '\n\nGarbage collection will briefly interrupt registry access. Pushes may need to be retried.';
+  const target = plan.scope === 'repository' ? plan.repository : plan.repository + ':' + plan.tag;
+  return 'Delete from ' + target + '?\n\nTags affected: ' + plan.tags.join(', ')
+    + '\nPause pushes to this repository until deletion completes.';
+}
+function showDeleteResult(message, detail, isError) {
+  deleteResult.replaceChildren(el('strong', '', message));
+  if (detail.length) {
+    const items = el('ul');
+    for (const entry of detail) items.append(el('li', '', entry.status + ' · ' + entry.digest));
+    deleteResult.append(items);
+  }
+  deleteResult.classList.toggle('error', isError);
+  deleteResult.classList.remove('hidden');
 }
 async function deleteFlow(repo, tag) {
-  notice.classList.add('hidden');
+  deleteResult.classList.add('hidden');
+  let confirming = false;
   try {
     const body = tag ? { repo, tag } : { repo };
     const plan = await callDelete({ ...body, preview: true });
     if (!window.confirm(describe(plan))) return;
+    confirming = true;
     const done = await callDelete({ ...body, plan_id: plan.plan_id });
+    const target = tag ? repo + ':' + tag : repo;
+    const message = {
+      confirmed: 'Deleted ' + target + '.',
+      partial: 'Partially deleted ' + target + '. Review the result before retrying.',
+      unknown: 'Delete outcome unknown for ' + target + '. Preview again before retrying.',
+      refused: 'The registry refused the delete for ' + target + '.',
+    };
+    showDeleteResult(message[done.outcome], done.outcomes, !done.deleted);
     await load();
-    const target = done.scope === 'empty_repository' ? 'repository ' + done.repository : done.scope === 'repository' ? 'the selected manifests in ' + done.repository : done.repository + ':' + done.tag;
-    if (session && inventory) showToast('Deleted ' + target + '.', false);
   } catch (error) {
-    if (session) showToast('Delete failed: ' + error.message, true);
+    if (!session) return;
+    if (confirming && !error.definite) {
+      showDeleteResult('Delete outcome unknown. Preview again before retrying.', [], true);
+    } else {
+      showDeleteResult(error.message, [], true);
+    }
   }
 }
+async function loadMaintenance(action, body) {
+  const currentSession = session;
+  gcFields.disabled = true;
+  try {
+    const response = await api('/api/maintenance', action ? 'POST' : 'GET', action, body);
+    if (session !== currentSession || !maintenance.open) return;
+    if (response.status === 401) return showSignin(EXPIRED);
+    const state = await response.json();
+    if (!response.ok) {
+      const error = Error(state.message || 'Garbage collection status unavailable.');
+      error.definite = response.status < 500;
+      throw error;
+    }
+    gcEnabled.checked = state.enabled;
+    gcTime.value = state.time;
+    const next = state.next_run ? 'Next window: ' + formatted(state.next_run, state.timezone) + '.' : 'Schedule disabled.';
+    const last = state.last_run;
+    gcStatus.textContent = [
+      state.active ? 'Maintenance requested. Registry access will be interrupted.' : next,
+      'Time zone: ' + state.timezone + '.',
+      state.cleanup_pending ? 'Cleanup pending.' : '',
+      last ? 'Last run ' + last.outcome + ' on ' + formatted(last.finished_at, state.timezone) + '.' : '',
+    ].filter(Boolean).join(' ');
+    if (state.active) {
+      gcTimer = setTimeout(watchMaintenance, 2000);
+      return;
+    }
+    if (action === 'gc-settings') gcStatus.textContent = 'Schedule saved. ' + gcStatus.textContent;
+    gcFields.disabled = false;
+    return !state.active;
+  } catch (error) {
+    if (session !== currentSession || !maintenance.open) return;
+    gcStatus.textContent = error.message;
+    if (action === 'gc-run' && !error.definite) {
+      gcStatus.textContent = 'Checking whether maintenance started…';
+      gcTimer = setTimeout(watchMaintenance, 2000);
+    } else {
+      gcFields.disabled = false;
+    }
+  }
+}
+async function watchMaintenance() {
+  if (!session?.can_delete || !maintenance.open) return;
+  const ready = await loadMaintenance();
+  if (ready) await load();
+  else if (!gcFields.disabled) {
+    gcFields.disabled = true;
+    gcStatus.textContent = 'Waiting for the registry to return…';
+    gcTimer = setTimeout(watchMaintenance, 2000);
+  }
+}
+maintenance.addEventListener('toggle', () => {
+  clearTimeout(gcTimer);
+  if (maintenance.open && session?.can_delete) loadMaintenance();
+});
+gcForm.addEventListener('submit', event => {
+  event.preventDefault();
+  loadMaintenance('gc-settings', { enabled: gcEnabled.checked, time: gcTime.value });
+});
+document.querySelector('#gc-run').addEventListener('click', () => {
+  if (window.confirm('Run garbage collection now? Pushes and pulls will be interrupted.')) {
+    loadMaintenance('gc-run', {});
+  }
+});
 function button(label, className, onClick) {
   const b = el('button', className, label);
   b.type = 'button';
@@ -131,7 +213,6 @@ function render() {
     const actions = el('div','repo-actions');
     actions.append(el('div','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
     if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null)));
-    if (canDelete && !repo.tags.length && !repo.error) actions.append(button('Delete repository', 'danger', () => deleteFlow(repo.name, null)));
     head.append(el('div','repo-title',repo.name), actions);
     card.append(head);
     if (tags.length) {
@@ -202,17 +283,24 @@ function applyInventory() {
 async function load() {
   if (!session) return showSignin();
   refresh.disabled=true;
-  notice.textContent='Loading inventory…';
-  notice.classList.remove('hidden','error');
+  showNotice('Loading inventory…', false);
   try {
     const response = await api('/api/inventory');
     if (response.status === 401) { showSignin(EXPIRED); return; }
     if (response.status === 429) throw Error('Too many requests; wait a few seconds and refresh.');
-    if (!response.ok) throw Error('Inventory unavailable (HTTP '+response.status+')');
+    if (!response.ok) {
+      const state = await response.json().catch(() => ({}));
+      if (state.error === 'inventory_limit') {
+        throw Error('Inventory is limited to ' + state.limit.toLocaleString() + ' repositories or tags. Use Docker to access images.');
+      }
+      throw Error('Inventory unavailable (HTTP ' + response.status + ')');
+    }
     inventory=await response.json();
     applyInventory();
   } catch(error) {
-    inventory=null;list.replaceChildren();notice.textContent=error.message || 'Inventory unavailable';notice.classList.add('error');
+    inventory = null;
+    list.replaceChildren();
+    showNotice(error.message || 'Inventory unavailable', true);
   } finally { refresh.disabled=false; }
   await getHealth();
 }
@@ -225,6 +313,9 @@ function resetSigninForm() {
 function showSignin(message) {
   session = null;
   inventory = null;
+  clearTimeout(gcTimer);
+  maintenance.open = false;
+  deleteResult.classList.add('hidden');
   list.replaceChildren();
   app.classList.add('hidden');
   signout.classList.add('hidden');
@@ -236,8 +327,9 @@ function showApp() {
   signin.classList.add('hidden');
   app.classList.remove('hidden');
   signout.classList.remove('hidden');
+  maintenance.classList.toggle('hidden', !session?.can_delete);
   document.querySelector('#app-sub').textContent = session && session.can_delete
-    ? 'Publisher access: you can delete tags and repositories.'
+    ? 'Publisher access: you can delete tagged images.'
     : 'Read-only access: browse and pull images.';
 }
 signinForm.addEventListener('submit', async event => {

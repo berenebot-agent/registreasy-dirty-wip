@@ -3,14 +3,14 @@
 FROM registry:3 AS distribution
 FROM nginx:1.28-alpine
 
-RUN apk add --no-cache apache2-utils bash tini python3
+RUN apk add --no-cache apache2-utils bash tini python3 tzdata
 COPY --from=distribution /bin/registry /usr/local/bin/registry
 COPY registry.yml /etc/distribution/config.yml
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY registry-proxy.conf /etc/nginx/registry-proxy.conf
 COPY app-proxy.conf /etc/nginx/app-proxy.conf
 COPY entrypoint.sh /usr/local/bin/registreasy-entrypoint
-COPY inventory.py /opt/registreasy/inventory.py
+COPY inventory.py maintenance.py /opt/registreasy/
 COPY web/ /opt/registreasy/web/
 RUN chmod 0755 /usr/local/bin/registreasy-entrypoint \
     && mkdir -p /data /run/registreasy

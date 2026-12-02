@@ -88,6 +88,27 @@ map \$server_port \$registreasy_anonymous_pull {
 NGINX_USERS
 chmod 0644 /etc/nginx/registreasy-users.conf
 
+# HTTPS deployments must explicitly identify the only trusted TCP peer.
+: > /etc/nginx/registreasy-real-ip.conf
+: > /etc/nginx/registreasy-forwarders.conf
+if [[ -n "${TRUSTED_PROXY:-}" ]]; then
+    trusted_proxy="$(python3 -c '
+import ipaddress, os
+peer = ipaddress.ip_address(os.environ["TRUSTED_PROXY"])
+if "%" in str(peer):
+    raise SystemExit("TRUSTED_PROXY must be an IP address without a scope")
+print(peer)
+')"
+    printf 'set_real_ip_from %s;\n' "$trusted_proxy" > /etc/nginx/registreasy-real-ip.conf
+    printf '%s 1;\n' "$trusted_proxy" > /etc/nginx/registreasy-forwarders.conf
+elif [[ "$REQUIRE_HTTPS" == 0 ]]; then
+    # Preserve LAN/VPN forwarding compatibility on private deployments.
+    for peer in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 ::1/128 fc00::/7; do
+        printf 'set_real_ip_from %s;\n' "$peer" >> /etc/nginx/registreasy-real-ip.conf
+        printf '%s 1;\n' "$peer" >> /etc/nginx/registreasy-forwarders.conf
+    done
+fi
+
 # The HTTP secret must remain stable across restarts for resumable uploads.
 if [[ ! -s /data/.registry-http-secret ]]; then
     temp_secret="$(mktemp /data/.registry-http-secret.XXXXXX)"
@@ -101,6 +122,7 @@ export REGISTRY_HTTP_SECRET="$(cat /data/.registry-http-secret)"
 unset PUSH_PASSWORD PULL_PASSWORD
 
 nginx -t
+python3 /opt/registreasy/maintenance.py interrupted
 registry serve /etc/distribution/config.yml &
 registry_pid=$!
 python3 /opt/registreasy/inventory.py &
@@ -116,6 +138,10 @@ gc_log() {
 
 cleanup() {
     trap - EXIT INT TERM
+    if [[ -n "${gc_pid:-}" ]]; then
+        kill "$gc_pid" 2>/dev/null || true
+        wait "$gc_pid" 2>/dev/null || true
+    fi
     kill "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null || true
     wait "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null || true
 }
@@ -126,8 +152,8 @@ trap 'exit 143' TERM
 # Nginx owns the only public listener. Graceful shutdown closes it immediately
 # and waits for requests already being proxied, including delete confirmations.
 while kill -0 "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null; do
-    if [[ -f /data/.registreasy-gc-pending ]]; then
-        gc_log 'delete queued collection; closing listener and draining requests'
+    if [[ -f /data/.registreasy-gc-job.json ]]; then
+        gc_log 'maintenance requested; closing listener and draining requests'
         kill -QUIT "$nginx_pid"
         wait "$nginx_pid" || true
         # A disconnected client can leave its inventory handler running.
@@ -138,21 +164,29 @@ while kill -0 "$registry_pid" "$nginx_pid" "$inventory_pid" 2>/dev/null; do
         wait "$registry_pid" || true
         gc_log 'registry stopped; starting garbage collection'
         # Keep untagged manifests: multi-platform indexes can refer to them.
-        if registry garbage-collect /etc/distribution/config.yml; then
-            rm -f /data/.registreasy-gc-pending
-            gc_log 'garbage collection completed'
+        # Distribution expects storage roots even on a fresh install.
+        (
+            mkdir -p /data/docker/registry/v2/{repositories,blobs} &&
+                exec registry garbage-collect /etc/distribution/config.yml
+        ) &
+        gc_pid=$!
+        if wait "$gc_pid"; then
+            outcome=completed
         else
-            gc_log 'garbage collection failed; will retry after restart'
+            outcome=failed
         fi
+        unset gc_pid
+        if ! python3 /opt/registreasy/maintenance.py "$outcome"; then
+            # Recover through the entrypoint so a persistence failure never loops GC.
+            exit 1
+        fi
+        gc_log "garbage collection $outcome; restarting registry and listener"
         registry serve /etc/distribution/config.yml &
         registry_pid=$!
         nginx -g 'daemon off;' &
         nginx_pid=$!
         flock -u 9
         exec 9>&-
-        gc_log 'registry and listener restarting'
-        # Avoid a tight loop if collection repeatedly fails.
-        sleep 5
     else
         sleep 1
     fi

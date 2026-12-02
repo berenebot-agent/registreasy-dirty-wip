@@ -2,6 +2,7 @@
 import pathlib
 import sys
 import tempfile
+import urllib.error
 import unittest
 from unittest import mock
 
@@ -86,77 +87,87 @@ class RegistrySizeTest(unittest.TestCase):
 
 
 class DeleteCollectionTest(unittest.TestCase):
-    def test_empty_repository_delete_preserves_nested_repository(self):
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
-                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
-                mock.patch.object(inventory, 'paged', side_effect=lambda path, key: ['team'] if key == 'repositories' else []):
-            root = pathlib.Path(directory) / 'docker/registry/v2/repositories/team'
-            (root / '_manifests/revisions').mkdir(parents=True)
-            (root / '_manifests/revisions/link').write_text('untagged')
-            (root / 'child/_manifests').mkdir(parents=True)
-            preview = inventory.delete_images({'repo': 'team', 'preview': True})
-            self.assertEqual(preview['scope'], 'empty_repository')
-            self.assertTrue((root / '_manifests').exists())
-            result = inventory.delete_images({'repo': 'team', 'plan_id': preview['plan_id']})
-            self.assertTrue(result['deleted'])
-            self.assertFalse((root / '_manifests').exists())
-            self.assertTrue((root / 'child/_manifests').exists())
-            self.assertTrue((pathlib.Path(directory) / '.registreasy-gc-pending').exists())
+    child = "sha256:" + "a" * 64
+    index = "sha256:" + "b" * 64
+    other = "sha256:" + "c" * 64
 
-    def test_empty_repository_rejects_changed_state_and_uploads(self):
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
-                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
-                mock.patch.object(inventory, 'paged', side_effect=lambda path, key: ['team'] if key == 'repositories' else []):
-            root = pathlib.Path(directory) / 'docker/registry/v2/repositories/team'
-            (root / '_manifests').mkdir(parents=True)
-            preview = inventory.delete_images({'repo': 'team', 'preview': True})
-            (root / '_manifests/new').write_text('changed')
-            with self.assertRaises(inventory.Conflict):
-                inventory.delete_images({'repo': 'team', 'plan_id': preview['plan_id']})
-            (root / '_uploads/upload').mkdir(parents=True)
-            with self.assertRaisesRegex(ValueError, 'uploads in progress'):
-                inventory.delete_images({'repo': 'team', 'preview': True})
-            self.assertTrue((root / '_manifests/new').exists())
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.data = pathlib.Path(directory)
+        self.enterContext(mock.patch.object(inventory, "DATA", self.data))
+        self.enterContext(mock.patch.object(inventory.maintenance, "DATA", self.data))
+        self.enterContext(mock.patch.object(inventory.maintenance, "LOCK", self.data / "gc.lock"))
+        self.tags = {"latest": self.child}
+        self.references = {}
+        self.enterContext(mock.patch.object(inventory, "paged", side_effect=lambda *_: list(self.tags)))
+        self.enterContext(mock.patch.object(inventory, "tag_digests", side_effect=lambda *_: self.tags))
+        self.enterContext(mock.patch.object(inventory, "manifest_dependencies",
+                                           side_effect=lambda _, digest: self.references.get(digest, set())))
+        self.revision(self.child)
 
-    def test_empty_repository_must_exist_in_catalog(self):
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
-                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
-                mock.patch.object(inventory, 'paged', return_value=[]):
-            (pathlib.Path(directory) / 'docker/registry/v2/repositories/missing').mkdir(parents=True)
-            with self.assertRaisesRegex(ValueError, 'repository not found'):
-                inventory.delete_images({'repo': 'missing', 'preview': True})
+    def revision(self, digest):
+        path = self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / digest[7:]
+        path.mkdir(parents=True)
+        (path / "link").write_text(digest)
 
-    def test_confirmed_delete_queues_collection_before_mutation(self):
-        digest = 'sha256:' + 'a' * 64
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
-                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
-                mock.patch.object(inventory, 'paged', return_value=['latest']), \
-                mock.patch.object(inventory, 'tag_digests', return_value={'latest': digest}):
-            preview = inventory.delete_images({'repo': 'example', 'tag': 'latest', 'preview': True})
-            marker = pathlib.Path(directory) / '.registreasy-gc-pending'
-            self.assertFalse(marker.exists())
+    def preview(self, **kwargs):
+        return inventory.delete_images({"repo": "team", "preview": True, **kwargs})
 
-            def delete(*args):
-                self.assertTrue(marker.exists())
-                return 202, {}
+    def confirm(self, preview):
+        return inventory.delete_images({"repo": "team", "tag": preview["tag"], "plan_id": preview["plan_id"]})
 
-            with mock.patch.object(inventory, 'call', side_effect=delete):
-                result = inventory.delete_images({'repo': 'example', 'tag': 'latest', 'plan_id': preview['plan_id']})
-            self.assertTrue(result['deleted'])
+    def test_empty_repository_keeps_metadata(self):
+        self.tags.clear()
+        with self.assertRaisesRegex(ValueError, "no tags"):
+            self.preview()
+        self.assertTrue((self.data / "docker/registry/v2/repositories/team/_manifests").exists())
+
+    def test_alias_and_retained_index_refused(self):
+        self.tags["alias"] = self.child
+        with self.assertRaisesRegex(ValueError, "also has tags: alias"):
+            self.preview(tag="latest")
+        del self.tags["alias"]
+        preview = self.preview(tag="latest")
+        self.revision(self.index)
+        self.references[self.index] = {self.child}
+        with self.assertRaisesRegex(ValueError, "referenced by retained manifest"):
+            self.confirm(preview)
+
+    def test_changed_tags_refused_before_mutation(self):
+        preview = self.preview()
+        self.tags["new"] = self.child
+        with self.assertRaises(inventory.Conflict):
+            self.confirm(preview)
+
+    def test_bulk_delete_order_and_partial_outcome(self):
+        self.tags.update(index=self.index, other=self.other)
+        self.revision(self.index)
+        self.revision(self.other)
+        self.references[self.index] = {self.child}
+        preview = self.preview()
+        self.assertLess(preview["digests"].index(self.index), preview["digests"].index(self.child))
+        marker = self.data / inventory.maintenance.PENDING
+        self.assertFalse(marker.exists())
+
+        def remove(_, digest):
             self.assertTrue(marker.exists())
+            return "deleted" if digest == self.index else "unknown"
 
-    def test_failed_delete_leaves_collection_pending(self):
-        digest = 'sha256:' + 'b' * 64
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(inventory, 'DATA', pathlib.Path(directory)), \
-                mock.patch.object(inventory, 'GC_LOCK', pathlib.Path(directory) / 'gc.lock'), \
-                mock.patch.object(inventory, 'paged', return_value=['latest']), \
-                mock.patch.object(inventory, 'tag_digests', return_value={'latest': digest}):
-            preview = inventory.delete_images({'repo': 'example', 'preview': True})
-            with mock.patch.object(inventory, 'call', return_value=(500, {})), self.assertRaises(ValueError):
-                inventory.delete_images({'repo': 'example', 'plan_id': preview['plan_id']})
-            self.assertTrue((pathlib.Path(directory) / '.registreasy-gc-pending').exists())
+        with mock.patch.object(inventory, "remove_manifest", side_effect=remove) as deletion:
+            result = self.confirm(preview)
+        self.assertEqual(deletion.call_count, 2)
+        self.assertEqual(result["outcome"], "partial")
+        self.assertEqual([row["status"] for row in result["outcomes"]], ["deleted", "unknown", "unattempted"])
+        self.assertTrue(marker.exists())
+        self.assertFalse(inventory.maintenance.active())
+
+    def test_http_error_and_timeout_have_distinct_outcomes(self):
+        for effect, status in ((urllib.error.HTTPError("", 404, "", {}, None), "refused"),
+                               (urllib.error.HTTPError("", 500, "", {}, None), "unknown"),
+                               (TimeoutError(), "unknown"), ((202, {}), "deleted")):
+            with self.subTest(status=status), mock.patch.object(inventory, "call") as call:
+                if isinstance(effect, Exception):
+                    call.side_effect = effect
+                else:
+                    call.return_value = effect
+                self.assertEqual(inventory.remove_manifest("team", self.child), status)

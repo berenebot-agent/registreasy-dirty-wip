@@ -36,13 +36,15 @@ services:
     image: ghcr.io/dellarb/registreasy:latest
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
-      PUSH_PASSWORD: "your-push-password"
-      PULL_PASSWORD: "your-pull-password"   # optional with ANONYMOUS_PULL
+      PUSH_PASSWORD: "replace-with-a-long-random-push-password"
+      PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # optional with ANONYMOUS_PULL
     volumes:
       - ./data:/data
 ```
+
+Replace each example password with a different random secret. Generate them with `openssl rand -hex 32`.
 
 ```bash
 docker compose up -d
@@ -68,11 +70,11 @@ Docker keeps one login per hostname, so log in as `push` on machines that publis
 
 ## Web page and deleting
 
-Sign in with either account. Pull sees a read-only list of repositories and tags with size, build date and digest. Push also gets **Delete** buttons that show what will go before you confirm. A delete queues garbage collection, which briefly restarts the registry. Pause pushes to a repository while you delete from it. Details: [docs/maintenance.md](docs/maintenance.md).
+Sign in with either account. Pull sees a read-only list of repositories and tags with size, build date and digest. Push also gets **Delete** buttons that show what will go before you confirm. Deletes leave the registry online. The push user can schedule offline garbage collection or run it manually from **Garbage collection settings**. Pause pushes to a repository while you delete from it. Details: [docs/maintenance.md](docs/maintenance.md).
 
 ## Advanced
 
-**HTTPS.** Docker sends passwords with each request, so use HTTPS beyond your LAN. Point any TLS proxy (Caddy, Traefik, Nginx Proxy Manager) at `http://registreasy:5000`, bind the port to `127.0.0.1:5000:5000`, and set `REQUIRE_HTTPS: "1"`. If it's reachable from the internet, read [docs/security.md](docs/security.md).
+**HTTPS.** Follow the [Caddy deployment](docs/security.md#deploy-behind-caddy) to terminate TLS on the same host and keep the registry backend isolated.
 
 **Pull without a password.** Set `ANONYMOUS_PULL: "true"` and omit `PULL_PASSWORD`. Anyone who reaches the port can pull. Writes and the web page still need a sign-in. Use it on a LAN or VPN only.
 
@@ -84,10 +86,12 @@ Sign in with either account. Pull sees a read-only list of repositories and tags
 | `PULL_PASSWORD` | required unless `ANONYMOUS_PULL` | Pull user password |
 | `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
 | `ANONYMOUS_PULL` | `0` | Allow pulls with no credentials |
-| `REQUIRE_HTTPS` | `0` | Refuse plain HTTP from every address |
+| `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
+| `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
+| `TZ` | `UTC` | IANA timezone used for scheduled garbage collection |
 | `SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS` | `1800` / `43200` | Web sign-in limits |
 
-`/data` holds all images and the registry's signing secret; keep it private and backed up.
+`/data` holds images, maintenance settings and the registry's signing secret; keep it private and backed up.
 
 **Update.** `docker compose pull && docker compose up -d`. Registreasy is pre-1.0, so read the release notes first.
 

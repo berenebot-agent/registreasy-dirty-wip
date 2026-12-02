@@ -20,6 +20,8 @@ services:
       ANONYMOUS_PULL: ${ANONYMOUS_PULL:-0}
       # Set to 1 when exposed to the internet (see docs/security.md).
       REQUIRE_HTTPS: ${REQUIRE_HTTPS:-0}
+      TRUSTED_PROXY: ${TRUSTED_PROXY:-}
+      TZ: ${TZ:-UTC}
       SESSION_IDLE_SECONDS: ${SESSION_IDLE_SECONDS:-1800}
       SESSION_MAX_SECONDS: ${SESSION_MAX_SECONDS:-43200}
     volumes:

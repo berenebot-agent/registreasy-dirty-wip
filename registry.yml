@@ -7,8 +7,7 @@ storage:
   filesystem:
     rootdirectory: /data
   delete:
-    # Enabled for the publisher-only delete UI/API (inventory.py). Nginx only
-    # lets the push account send DELETE (or any write) to /v2/.
+    # The guarded delete API calls Distribution directly on loopback.
     enabled: true
 
 # Nginx is the only public listener. No debug/metrics listener is enabled.

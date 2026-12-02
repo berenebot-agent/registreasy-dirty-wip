@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Registry inventory, deletion and health service. Only listens on loopback."""
 import datetime as dt
-import fcntl
 import hashlib
+import http.client
 import json
 import os
 import pathlib
 import re
-import shutil
 import sys
 import threading
 import time
@@ -15,11 +14,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from graphlib import TopologicalSorter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import maintenance
 
 REGISTRY = "http://127.0.0.1:5001"
 DATA = pathlib.Path("/data")
-GC_LOCK = pathlib.Path("/run/registreasy/gc.lock")
 ASSETS = pathlib.Path(__file__).resolve().parent / "web"
 PAGE_SIZE = 100
 MAX_ITEMS = 2000
@@ -453,69 +454,47 @@ def tag_digests(repo, tags):
     return digests
 
 
-def empty_repository_state(repo):
-    """Snapshot only this repository's metadata, never its nested repositories."""
-    root = DATA / "docker/registry/v2/repositories"
-    path = root
-    for component in repo.split("/"):
-        path = path / component
-        if path.is_symlink():
-            raise ValueError("repository storage contains a symlink")
-    if not path.is_dir() or repo not in paged("/v2/_catalog", "repositories"):
-        raise ValueError("repository not found")
-    uploads = path / "_uploads"
-    if uploads.is_symlink() or (uploads.exists() and any(uploads.iterdir())):
-        raise ValueError("repository has uploads in progress")
-    state = []
-    def fail(error):
-        raise error
-    for name in ("_manifests", "_layers", "_uploads"):
-        directory = path / name
-        if directory.is_symlink():
-            raise ValueError("repository storage contains a symlink")
-        if not directory.exists():
-            continue
-        stat = directory.stat()
-        state.append((name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-        for current, dirs, files in os.walk(directory, onerror=fail):
-            for item in sorted(dirs + files):
-                entry = pathlib.Path(current) / item
-                if entry.is_symlink():
-                    raise ValueError("repository storage contains a symlink")
-                stat = entry.stat()
-                state.append((str(entry.relative_to(path)), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    return path, sorted(state)
+def manifest_dependencies(encoded, digest):
+    manifest, _ = request(f"/v2/{encoded}/manifests/{digest}", ACCEPT)
+    if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
+        raise ValueError("Could not inspect a repository manifest")
+    descriptors = manifest.get("manifests", [])
+    if not isinstance(descriptors, list):
+        raise ValueError("Could not inspect manifest dependencies")
+    if "subject" in manifest:
+        descriptors = [*descriptors, manifest["subject"]]
+    for descriptor in descriptors:
+        if not isinstance(descriptor, dict) or not DIGEST_RE.fullmatch(str(descriptor.get("digest", ""))):
+            raise ValueError("Could not inspect a manifest dependency")
+    return {descriptor["digest"] for descriptor in descriptors}
 
 
-def delete_empty_repository(repo, preview, expected_plan):
-    with GC_LOCK.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        path, state = empty_repository_state(repo)
-        plan_id = hashlib.sha256(json.dumps([repo, state]).encode()).hexdigest()
-        if not preview and expected_plan != plan_id:
-            raise Conflict("registry changed since the preview; review the new plan and try again")
-        result = {"repository": repo, "scope": "empty_repository", "tag": None,
-                  "tags": [], "digests": [], "plan_id": plan_id, "preview": preview, "deleted": False}
-        if not preview:
-            # shortcut: pushes must be paused; the registry does not take this lock.
-            (DATA / ".registreasy-gc-pending").touch()
-            for name in ("_manifests", "_layers", "_uploads"):
-                directory = path / name
-                if directory.exists():
-                    shutil.rmtree(directory)
-            result["deleted"] = True
-            invalidate_cache()
-        return result
+def delete_order(repo, encoded, selected):
+    revisions = DATA / "docker/registry/v2/repositories" / repo / "_manifests/revisions/sha256"
+    all_digests = set()
+    for revision in revisions.iterdir():
+        digest = "sha256:" + revision.name
+        if DIGEST_RE.fullmatch(digest) and (revision / "link").is_file():
+            all_digests.add(digest)
+            if len(all_digests) > MAX_ITEMS:
+                raise LimitExceeded("Repository exceeds the manifest inspection limit")
+    if not selected <= all_digests:
+        raise Conflict("registry changed since the preview; review the new plan and try again")
+    # Delete indexes and other referring manifests before their dependencies.
+    order = TopologicalSorter({digest: () for digest in sorted(selected)})
+    with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+        digests = sorted(all_digests)
+        dependencies = pool.map(lambda digest: manifest_dependencies(encoded, digest), digests)
+        for digest, references in zip(digests, dependencies):
+            for target in sorted(references & selected):
+                if digest not in selected:
+                    raise ValueError(f"Manifest {target} is referenced by retained manifest {digest}")
+                order.add(target, digest)
+    return list(order.static_order())
 
 
 def delete_images(body):
-    """Delete a tag (and its aliases) or all tagged manifests in a repository.
-
-    The registry removes manifests by digest, so a tag delete also removes any
-    other tags on the same digest. `preview` returns the plan (with a `plan_id`)
-    without deleting. Confirmation requires a matching plan ID.
-    Confirmed deletes queue garbage collection.
-    """
+    """Preview or delete tagged manifests in a single repository."""
     repo = body.get("repo")
     tag = body.get("tag")
     preview = body.get("preview") is True
@@ -526,37 +505,40 @@ def delete_images(body):
         raise ValueError("invalid repository name")
     if tag is not None and (not isinstance(tag, str) or not TAG_RE.fullmatch(tag)):
         raise ValueError("invalid tag")
+
+    with maintenance.locked():
+        if maintenance.active():
+            raise maintenance.Busy("Garbage collection is in progress")
+        return delete_tagged_manifests(repo, tag, preview, expected_plan)
+
+
+def delete_tagged_manifests(repo, tag, preview, expected_plan):
     encoded = urllib.parse.quote(repo, safe="/")
     try:
-        tags = paged("/v2/" + encoded + "/tags/list", "tags")
+        tags = paged(f"/v2/{encoded}/tags/list", "tags")
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise
         tags = []
-    if not tags and tag is None:
-        return delete_empty_repository(repo, preview, expected_plan)
     if not tags or (tag is not None and tag not in tags):
         if not preview:
             raise Conflict("registry changed since the preview; review the new plan and try again")
-        if tag is not None:
-            raise ValueError("tag not found")
-        raise ValueError("repository not found or has no tags to delete")
+        raise ValueError("tag not found" if tag is not None else "repository not found or has no tags to delete")
     digests = tag_digests(repo, tags)
-    if tag is not None:
-        target = digests[tag]
-        removed_tags = sorted(t for t, d in digests.items() if d == target)
-        remove_digests = [target]
-        scope = "tag"
-    else:
-        removed_tags = sorted(digests)
-        remove_digests = sorted(set(digests.values()))
-        scope = "repository"
-    plan_id = hashlib.sha256(json.dumps([repo, tag, removed_tags, remove_digests]).encode()).hexdigest()
+    plan_id = hashlib.sha256(json.dumps([repo, tag, digests], sort_keys=True).encode()).hexdigest()
     if not preview and expected_plan != plan_id:
         raise Conflict("registry changed since the preview; review the new plan and try again")
+    if tag is None:
+        removed_tags = sorted(digests)
+    else:
+        aliases = sorted(t for t, digest in digests.items() if t != tag and digest == digests[tag])
+        if aliases:
+            raise ValueError("This manifest also has tags: " + ", ".join(aliases))
+        removed_tags = [tag]
+    remove_digests = delete_order(repo, encoded, {digests[t] for t in removed_tags})
     result = {
         "repository": repo,
-        "scope": scope,
+        "scope": "repository" if tag is None else "tag",
         "tag": tag,
         "tags": removed_tags,
         "digests": remove_digests,
@@ -566,18 +548,46 @@ def delete_images(body):
     }
     if preview:
         return result
-    with GC_LOCK.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        # Persist before the first delete, including when a later delete fails.
-        (DATA / ".registreasy-gc-pending").touch()
-        # shortcut: pushes can change tags during deletion. Coordinate writes if live deletes are needed.
-        for digest in remove_digests:
-            status, _ = call("DELETE", f"/v2/{encoded}/manifests/{digest}")
-            if status not in (200, 202):
-                raise ValueError(f"registry refused delete of {digest} (HTTP {status})")
-    result["deleted"] = True
+
+    # Record potential cleanup before any mutation, including requests whose
+    # responses are lost. This marker never stops the registry by itself.
+    pending = DATA / maintenance.PENDING
+    was_pending = pending.exists()
+    pending.touch()
+    outcomes = []
+    for digest in remove_digests:
+        if outcomes and outcomes[-1]["status"] != "deleted":
+            outcome = "unattempted"
+        else:
+            outcome = remove_manifest(encoded, digest)
+        outcomes.append({"digest": digest, "status": outcome})
     invalidate_cache()
+    statuses = {entry["status"] for entry in outcomes}
+    if not was_pending and statuses <= {"refused", "unattempted"}:
+        pending.unlink(missing_ok=True)
+    result["outcomes"] = outcomes
+    result["deleted"] = statuses == {"deleted"}
+    if result["deleted"]:
+        result["outcome"] = "confirmed"
+    elif "deleted" in statuses:
+        result["outcome"] = "partial"
+    else:
+        result["outcome"] = "unknown" if "unknown" in statuses else "refused"
     return result
+
+
+def remove_manifest(encoded, digest):
+    try:
+        status, _ = call("DELETE", f"/v2/{encoded}/manifests/{digest}")
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+    except (OSError, http.client.HTTPException):
+        return "unknown"
+    if status in (200, 202):
+        return "deleted"
+    if status in (400, 401, 403, 404, 405, 409, 415, 429):
+        return "refused"
+    return "unknown"
 
 
 def health():
@@ -802,7 +812,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/session":
             self.sign_in()
             return
-        if path != "/api/delete":
+        if path not in ("/api/delete", "/api/maintenance"):
             self.as_json(404, {"error": "not_found"})
             return
         principal, error = self.authenticate()
@@ -813,7 +823,11 @@ class Handler(BaseHTTPRequestHandler):
             self.as_json(403, {"error": "forbidden", "message": "only the publisher account can delete"})
             return
         # Cookie sessions must prove same-origin; Basic-auth scripts need only the header.
-        error = self.require_action("delete", need_origin=principal["via"] == "session")
+        action = "delete" if path == "/api/delete" else self.headers.get("X-Registreasy-Action")
+        if path == "/api/maintenance" and action not in ("gc-settings", "gc-run"):
+            self.as_json(403, {"error": "missing_action_header", "message": "send gc-settings or gc-run"})
+            return
+        error = self.require_action(action, need_origin=principal["via"] == "session")
         if error:
             self.as_json(*error)
             return
@@ -823,12 +837,17 @@ class Handler(BaseHTTPRequestHandler):
             self.as_json(400, {"error": "bad_request", "message": str(exc)[:150]})
             return
         try:
-            self.as_json(200, delete_images(body))
+            if action == "delete":
+                self.as_json(200, delete_images(body))
+            else:
+                self.as_json(202 if action == "gc-run" else 200, maintenance.change(action, body))
+        except maintenance.Busy as exc:
+            self.as_json(409, {"error": "maintenance_in_progress", "message": str(exc)})
         except Conflict as exc:
             self.as_json(409, {"error": "changed_since_preview", "message": str(exc)[:150]})
         except ValueError as exc:
-            self.as_json(400, {"error": "delete_refused", "message": str(exc)[:150]})
-        except OSError as exc:
+            self.as_json(400, {"error": "delete_refused" if action == "delete" else "bad_request", "message": str(exc)[:350]})
+        except (OSError, http.client.HTTPException) as exc:
             self.as_json(503, {"error": "registry_unavailable", "message": str(exc)[:150]})
 
     def do_GET(self):
@@ -844,6 +863,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.as_json(*error)
                 return
             self.as_json(200, self.session_view(principal))
+        elif path == "/api/maintenance":
+            principal, error = self.authenticate()
+            if error:
+                self.as_json(*error)
+            elif principal["role"] != "push":
+                self.as_json(403, {"error": "forbidden"})
+            else:
+                try:
+                    self.as_json(200, maintenance.status())
+                except (OSError, ValueError):
+                    self.as_json(503, {"error": "maintenance_unavailable"})
         elif path == "/api/inventory":
             principal, error = self.authenticate()
             if error:
@@ -853,6 +883,8 @@ class Handler(BaseHTTPRequestHandler):
                 value = dict(cached_inventory())
                 value["can_delete"] = principal["role"] == "push"
                 self.as_json(200, value)
+            except LimitExceeded:
+                self.as_json(503, {"error": "inventory_limit", "limit": MAX_ITEMS})
             except (OSError, ValueError) as exc:
                 self.as_json(503, {"error": "inventory_unavailable", "message": str(exc)[:150]})
         elif path in ("/", "/index.html"):
@@ -866,4 +898,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=maintenance.run_scheduler, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", 5003), Handler).serve_forever()

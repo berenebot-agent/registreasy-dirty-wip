@@ -64,8 +64,11 @@ jobs:
     with:
       ref: ${{ needs.resolve-ref.outputs.sha }}
 
-  publish:
+  build-candidate:
     needs: [resolve-ref, test]
+    outputs:
+      image: ${{ steps.candidate.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -86,6 +89,65 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - id: candidate
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.candidate.outputs.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.title=Registreasy
+            org.opencontainers.image.description=Single-container Docker registry with read-only and publisher accounts on one endpoint
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  verify-candidate:
+    needs: [resolve-ref, build-candidate]
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CANDIDATE: ${{ needs.build-candidate.outputs.image }}@${{ needs.build-candidate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-ref.outputs.sha }}
+          persist-credentials: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Test the pinned candidate
+        run: |
+          docker pull "$CANDIDATE"
+          bash tests/release-candidate.sh "$CANDIDATE"
+          bash tests/https-proxy.sh "$CANDIDATE"
+
+  promote:
+    needs: [resolve-ref, build-candidate, verify-candidate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - id: meta
         if: github.event_name == 'release'
         uses: docker/metadata-action@v5
@@ -99,18 +161,16 @@ jobs:
             type=semver,pattern={{major}},enable=${{ !startsWith(github.event.release.tag_name, 'v0.') }}
           flavor: |
             latest=${{ !github.event.release.prerelease }}
-          labels: |
-            org.opencontainers.image.title=Registreasy
-            org.opencontainers.image.description=Single-container Docker registry with read-only and publisher accounts on one endpoint
-            org.opencontainers.image.licenses=AGPL-3.0-only
 
       - name: Work out UAT image tags
         id: uat
         if: github.event_name == 'workflow_dispatch'
         shell: bash
+        env:
+          COMMIT_SHA: ${{ needs.resolve-ref.outputs.sha }}
         run: |
           set -euo pipefail
-          sha="$(git rev-parse --short=12 HEAD)"
+          sha="${COMMIT_SHA:0:12}"
           {
             echo 'tags<<EOF'
             echo "ghcr.io/${GITHUB_REPOSITORY}:uat"
@@ -119,12 +179,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Publishing UAT image for ${sha}: ghcr.io/${GITHUB_REPOSITORY}:uat and :sha-${sha}"
 
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags || steps.uat.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Promote the tested digest
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.build-candidate.outputs.image }}@${{ needs.build-candidate.outputs.digest }}
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags || steps.uat.outputs.tags }}
+        run: |
+          set -euo pipefail
+          flags=()
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then flags+=(--tag "$tag"); fi
+          done <<< "$IMAGE_TAGS"
+          docker buildx imagetools create --prefer-index=false "${flags[@]}" "$CANDIDATE"

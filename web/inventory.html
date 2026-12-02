@@ -41,6 +41,20 @@
   <div class="stat"><small>Registry size</small><strong id="registry-size">—</strong></div>
   <div class="stat"><small>Last checked</small><strong id="last-checked" class="time">—</strong></div>
 </section>
+<details id="maintenance" class="maintenance stat hidden">
+  <summary>Garbage collection settings</summary>
+  <form id="gc-form">
+    <fieldset id="gc-fields" disabled>
+      <legend class="filter-label">Daily maintenance</legend>
+      <label class="gc-toggle"><input id="gc-enabled" type="checkbox"> Enable scheduled collection</label>
+      <label>Time <input id="gc-time" type="time" required value="03:00"></label>
+      <button type="submit">Save schedule</button>
+      <button id="gc-run" type="button" class="secondary">Run now</button>
+    </fieldset>
+  </form>
+  <p id="gc-status" role="status"></p>
+</details>
+<div id="delete-result" class="notice delete-result hidden" role="status"></div>
 <label for="filter" class="filter-label">Filter repositories or tags</label>
 <input id="filter" type="search" placeholder="Search images or versions…" autocomplete="off">
 <div id="notice" class="notice" role="status">Loading inventory…</div>
