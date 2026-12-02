@@ -29,7 +29,7 @@
   <div class="signin-card">
     <h1 id="signin-title">Sign in</h1>
     <p class="signin-lede">Sign in with the pull account to browse, or the push account to also delete images.</p>
-    <form id="signin-form" autocomplete="off">
+    <form id="signin-form" method="post" action="/api/session" autocomplete="on">
       <label for="username">Username</label>
       <input id="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <label for="password">Password</label>
