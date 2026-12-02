@@ -81,7 +81,7 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 
 ## Advanced
 
-**HTTPS.** Plain HTTP is accepted only from private addresses (loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and IPv6 ULA/link-local); everyone else gets HTTP 403. `/healthz` stays open for monitors. Keep plain HTTP on a trusted LAN or VPN, and for anything public put a TLS proxy in front: bind the port to loopback, set `REQUIRE_HTTPS=1` and point `TRUSTED_PROXY` at the proxy's IP so the forwarded client address and scheme are trusted. With `REQUIRE_HTTPS=1` the health check needs HTTPS too.
+**HTTPS.** By default, plain HTTP is accepted only from private addresses (loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and IPv6 ULA/link-local). Keep plain HTTP on a trusted LAN or VPN. For anything public, put a TLS proxy in front, bind the registry port to loopback, set `REQUIRE_HTTPS=1`, and point `TRUSTED_PROXY` at the proxy's IP so the forwarded client address and scheme are trusted. `/healthz` remains available over plain HTTP for monitors, including when `REQUIRE_HTTPS=1`.
 
 **Pull without a password.** Leave `PULL_PASSWORD` unset or empty. Anyone who reaches the port can pull every image. Writes and the web page still need a sign-in. Use it only on a LAN or VPN, or behind HTTPS with appropriate access controls.
 
