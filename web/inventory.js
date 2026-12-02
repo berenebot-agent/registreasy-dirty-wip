@@ -295,6 +295,7 @@ feedbackForm.addEventListener('submit', async event => {
     document.querySelector('#feedback-count').textContent = '0 / 5,000';
     feedbackForm.hidden = true;
     feedbackThanks.hidden = false;
+    document.querySelector('#feedback-ok').focus();
   } catch (error) {
     if (session === currentSession) { feedbackError.textContent = error.message; feedbackError.classList.remove('hidden'); }
   } finally {
