@@ -30,6 +30,24 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 5. Update `README.md` if you changed behaviour, configuration or an endpoint.
 6. Open a pull request that explains what changed and why. CI must pass before it can be merged.
 
+## Project layout and tests
+
+| Path | What it is |
+| --- | --- |
+| `inventory.py` | Python service for sign-in, sessions, the inventory, deletes and health (standard library only) |
+| `web/` | The inventory page (HTML, CSS, JS, no build step) |
+| `nginx.conf`, `*-proxy.conf` | Routing, auth, rate limits and security headers |
+| `registry.yml` | Distribution registry config |
+| `entrypoint.sh` | Container startup: checks config, writes the password files, starts the processes |
+| `tests/` | Unit tests, HTTP smoke tests and the test runner |
+
+```bash
+bash tests/run-tests.sh                   # unit tests, no container needed
+bash tests/run-tests.sh SessionStoreTest  # only tests whose id contains this text
+```
+
+Against a registry running with `ANONYMOUS_PULL=1`, set `ANONYMOUS_PULL=1` for the smoke tests too and leave `PULL_PASSWORD` unset. The runner writes full results to `tests/.test-runs/latest/`; use `--last` to reprint the summary and `--full <test>` for one test's log. If you change the runner itself, run `bash tests/harness/verify-runner.sh` first (see `tests/harness/README.md`). CI runs the unit tests, builds the image, and tests real `docker login`, push, pull and delete for both accounts.
+
 ## Guidelines
 
 - `inventory.py` uses the Python standard library only. Please don't add dependencies.

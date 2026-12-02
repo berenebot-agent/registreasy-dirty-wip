@@ -24,36 +24,35 @@ jobs:
   resolve-ref:
     runs-on: ubuntu-latest
     outputs:
-      ref: ${{ steps.ref.outputs.ref }}
+      sha: ${{ steps.ref.outputs.sha }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.release.tag_name }}
+          persist-credentials: false
       - id: ref
         shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_REF: ${{ inputs.ref }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-            ref="$INPUT_REF"
-          else
-            ref="$RELEASE_TAG"
-          fi
-          if [[ -z "$ref" ]]; then
-            echo "::error::No ref was selected"
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Resolved selected ref to commit $sha"
 
+  # Runs for both triggers so no job in the chain is skipped on a manual
+  # dispatch (a skipped need would also skip publish).
   check-tag:
-    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - name: Require a vX.Y.Z release tag
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
+          if [[ "$EVENT_NAME" != release ]]; then
+            echo "Manual dispatch: no release tag to check"
+            exit 0
+          fi
           if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Release tag '$TAG' is not in vMAJOR.MINOR.PATCH form (e.g. v0.1.0)"
             exit 1
@@ -61,13 +60,12 @@ jobs:
 
   test:
     needs: [resolve-ref, check-tag]
-    if: always() && needs.resolve-ref.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.check-tag.result == 'success')
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ needs.resolve-ref.outputs.ref }}
+      ref: ${{ needs.resolve-ref.outputs.sha }}
 
   publish:
-    needs: test
+    needs: [resolve-ref, test]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -76,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve-ref.outputs.ref }}
+          ref: ${{ needs.resolve-ref.outputs.sha }}
           persist-credentials: false
 
       - uses: docker/setup-qemu-action@v3
