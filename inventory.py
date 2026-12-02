@@ -404,6 +404,8 @@ def inventory():
             # e.g. a repository whose manifests were all deleted, or upload-only
             # leftovers: report it rather than failing the whole inventory.
             tags, error = [], "tags_unavailable"
+        if error:
+            telemetry.count("tags_unavailable")
         tag_count += len(tags)
         if tag_count > MAX_ITEMS:
             raise LimitExceeded("Registry exceeds inventory limit")
@@ -592,6 +594,36 @@ def remove_manifest(encoded, digest):
     return "unknown"
 
 
+def telemetry_gauges():
+    """Installation-wide gauges for telemetry. Cheap: reads caches and one statvfs, never walks storage."""
+    gauges = {}
+    cached = CACHE["data"]
+    if cached:
+        gauges["repositories_total"] = cached["repository_count"]
+        gauges["tags_total"] = cached["tag_count"]
+    if MEASURED_SIZE is not None:
+        gauges["registry_size_mib"] = MEASURED_SIZE // (1 << 20)
+    try:
+        gauges["pull_auth_required"] = len(pathlib.Path(USERS_HTPASSWD).read_text().split()) > 1
+    except OSError:
+        pass
+    try:
+        state = maintenance.read(maintenance.STATE, {})
+        gauges["gc_schedule_enabled"] = bool(state.get("settings", maintenance.DEFAULTS)["enabled"])
+        if state.get("last_run"):
+            gauges["gc_last_run_succeeded"] = state["last_run"].get("outcome") == "completed"
+        stats = os.statvfs(DATA)
+        gauges["storage_writable"] = os.access(DATA, os.W_OK)
+        if stats.f_blocks:
+            gauges["storage_free_percent"] = round(100 * stats.f_bavail / stats.f_blocks)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return gauges
+
+
+telemetry.GAUGES = telemetry_gauges
+
+
 def health():
     upstream = False
     writable = False
@@ -610,7 +642,7 @@ def health():
         probe.unlink()
         writable = True
     except OSError:
-        pass
+        telemetry.count("storage_unwritable")
     return {
         "status": "ok" if upstream and writable else "degraded",
         "registry": "ok" if upstream else "unavailable",
@@ -778,6 +810,7 @@ class Handler(BaseHTTPRequestHandler):
         user, password = body.get("username"), body.get("password")
         role = self.check_password(user, password) if isinstance(user, str) and isinstance(password, str) else None
         if isinstance(role, tuple):
+            telemetry.count("sign_in_throttled")
             self.as_json(429, {"error": "too_many_failures", "message": "too many failed sign-ins; try again later"},
                          [("Retry-After", str(role[1]))])
             return
@@ -789,6 +822,7 @@ class Handler(BaseHTTPRequestHandler):
         token = SESSIONS.create(user, role)
         item = SESSIONS.get(token)
         principal = {"user": user, "role": role, "session": item}
+        telemetry.count("sign_ins_total")
         self.as_json(200, self.session_view(principal), [("Set-Cookie", self.cookie_header(token))])
 
     def sign_out(self):
@@ -821,14 +855,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self.read_json(8192 if action == "feedback" else 4096)
             if action == "feedback":
-                telemetry.send_feedback(body)
+                telemetry.send_feedback(body, principal["user"])
                 self.as_json(200, {"sent": True})
             else:
                 self.as_json(200, telemetry.set_consent(body))
         except ValueError as exc:
             self.as_json(400, {"error": "bad_request", "message": str(exc)[:150]})
-        except RuntimeError:
-            self.as_json(503, {"error": "feedback_unavailable", "message": "Feedback submission is unavailable. Please use email or GitHub."})
+        except telemetry.FeedbackError as exc:
+            self.as_json(exc.status, {"error": "feedback_failed", "message": exc.message})
         except OSError:
             self.as_json(503, {"error": "telemetry_unavailable", "message": "Could not save the choice."})
 
@@ -868,16 +902,24 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if action == "delete":
-                self.as_json(200, delete_images(body))
+                result = delete_images(body)
+                telemetry.count("delete_previews_total" if result["preview"] else "delete_requests_total")
+                if result.get("outcome") in ("confirmed", "partial"):
+                    telemetry.count("tags_deleted_total", len(result["tags"]))
+                self.as_json(200, result)
             else:
                 self.as_json(202 if action == "gc-run" else 200, maintenance.change(action, body))
         except maintenance.Busy as exc:
             self.as_json(409, {"error": "maintenance_in_progress", "message": str(exc)})
         except Conflict as exc:
+            telemetry.count("delete_conflict")
             self.as_json(409, {"error": "changed_since_preview", "message": str(exc)[:150]})
         except ValueError as exc:
+            if action == "delete":
+                telemetry.count("delete_refused")
             self.as_json(400, {"error": "delete_refused" if action == "delete" else "bad_request", "message": str(exc)[:350]})
         except (OSError, http.client.HTTPException) as exc:
+            telemetry.count("registry_unavailable")
             self.as_json(503, {"error": "registry_unavailable", "message": str(exc)[:150]})
 
     def do_GET(self):
@@ -931,10 +973,13 @@ class Handler(BaseHTTPRequestHandler):
                 value = dict(cached_inventory())
                 value["size_bytes"] = MEASURED_SIZE
                 value["can_delete"] = principal["role"] == "push"
+                telemetry.count("inventory_loads_total")
                 self.as_json(200, value)
             except LimitExceeded:
+                telemetry.count("inventory_limit_exceeded")
                 self.as_json(503, {"error": "inventory_limit", "limit": MAX_ITEMS})
             except (OSError, ValueError) as exc:
+                telemetry.count("registry_unavailable")
                 self.as_json(503, {"error": "inventory_unavailable", "message": str(exc)[:150]})
         elif path in ("/", "/index.html"):
             self.respond(200, "text/html; charset=utf-8", (ASSETS / "inventory.html").read_bytes())
@@ -956,4 +1001,8 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=maintenance.run_scheduler, daemon=True).start()
-    ThreadingHTTPServer(("127.0.0.1", 5003), Handler).serve_forever()
+    telemetry.start()
+    try:
+        ThreadingHTTPServer(("127.0.0.1", 5003), Handler).serve_forever()
+    finally:
+        telemetry.stop()

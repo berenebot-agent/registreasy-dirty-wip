@@ -73,6 +73,8 @@ Pause pushes to the affected repository **before previewing**. Wait for any in-f
 
 Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
+Telemetry is optional and off until a signed-in user opts in (banner or **Settings → Privacy & Telemetry**); there is also a **Feedback** button. See [telemetry and feedback](docs/telemetry.md).
+
 <div align="center">
 
 <img src="docs/assets/inventory.png" alt="The Registreasy web inventory, showing repositories, tags, sizes and build dates" width="900">

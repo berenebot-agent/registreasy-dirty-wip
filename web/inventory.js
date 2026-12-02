@@ -208,7 +208,7 @@ let telemetry = null;
 function previewBlocks(state) {
   return [['1', 'Count my install'], ['2', 'Share usage metadata']].map(([level, title]) => {
     const box = el('div', 'tel-preview');
-    box.append(el('strong', '', title), el('pre', '', JSON.stringify(state.previews[level], null, 2)));
+    box.append(el('strong', '', title), el('pre', '', state.previews[level] ? JSON.stringify(state.previews[level], null, 2) : 'Preview unavailable on this server.'));
     return box;
   });
 }
@@ -225,7 +225,7 @@ function renderTelemetry(state) {
   document.querySelector('#tel-never').textContent = 'Never collected: ' + state.never_collected;
   const lines = [undecided ? 'No choice made yet. Nothing is sent.' : LEVELS[state.level] + '.'];
   if (state.do_not_track) lines.push('DO_NOT_TRACK is set on the server, so nothing is sent whatever you choose.');
-  else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved. Reporting starts once telemetry is available in this build.');
+  else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved, but reporting is unavailable on this server right now.');
   telStatus.textContent = lines.join(' ');
   for (const b of document.querySelectorAll('[data-consent]')) b.setAttribute('aria-pressed', String(String(state.level) === b.dataset.consent));
 }
@@ -283,6 +283,7 @@ feedbackForm.addEventListener('submit', async event => {
   event.preventDefault();
   const currentSession = session;
   feedbackSubmit.disabled = true;
+  feedbackSubmit.textContent = 'Sending…';
   feedbackError.classList.add('hidden');
   const body = Object.fromEntries(new FormData(feedbackForm));
   try {
@@ -298,6 +299,7 @@ feedbackForm.addEventListener('submit', async event => {
     if (session === currentSession) { feedbackError.textContent = error.message; feedbackError.classList.remove('hidden'); }
   } finally {
     feedbackSubmit.disabled = false;
+    feedbackSubmit.textContent = 'Submit feedback';
   }
 });
 document.querySelector('#settings-close').addEventListener('click', () => maintenance.close());
