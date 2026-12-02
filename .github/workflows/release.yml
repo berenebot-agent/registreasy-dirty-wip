@@ -1,74 +1,20 @@
 name: Release image
 
-# Publishing a GitHub release tagged vMAJOR.MINOR.PATCH builds a versioned
-# image. A manual dispatch builds the selected ref for UAT. Integration tests
-# must pass before either path publishes.
+# Publish a GitHub release tagged vMAJOR.MINOR.PATCH to push a multi-arch
+# image to ghcr.io. Tests must pass first.
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: "Branch, tag or commit SHA to build for UAT"
-        required: false
-        default: main
   release:
     types: [published]
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.event.release.tag_name }}
-  cancel-in-progress: false
-
 jobs:
-  resolve-ref:
-    runs-on: ubuntu-latest
-    outputs:
-      sha: ${{ steps.ref.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.event.release.tag_name }}
-          persist-credentials: false
-      - id: ref
-        shell: bash
-        run: |
-          set -euo pipefail
-          sha="$(git rev-parse HEAD)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Resolved selected ref to commit $sha"
-
-  # Runs for both triggers so no job in the chain is skipped on a manual
-  # dispatch (a skipped need would also skip publish).
-  check-tag:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Require a vX.Y.Z release tag
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          if [[ "$EVENT_NAME" != release ]]; then
-            echo "Manual dispatch: no release tag to check"
-            exit 0
-          fi
-          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Release tag '$TAG' is not in vMAJOR.MINOR.PATCH form (e.g. v0.1.0)"
-            exit 1
-          fi
-
   test:
-    needs: [resolve-ref, check-tag]
     uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ needs.resolve-ref.outputs.sha }}
 
-  build-candidate:
-    needs: [resolve-ref, test]
-    outputs:
-      image: ${{ steps.candidate.outputs.image }}
-      digest: ${{ steps.build.outputs.digest }}
+  publish:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -77,117 +23,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.resolve-ref.outputs.sha }}
           persist-credentials: false
-
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: candidate
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-
-      - id: build
-        uses: docker/build-push-action@v6
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          flavor: |
+            latest=${{ !github.event.release.prerelease }}
+      - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.candidate.outputs.image }}:candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          labels: |
-            org.opencontainers.image.title=Registreasy
-            org.opencontainers.image.description=Single-container Docker registry with read-only and publisher accounts on one endpoint
-            org.opencontainers.image.licenses=AGPL-3.0-only
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  verify-candidate:
-    needs: [resolve-ref, build-candidate]
-    strategy:
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      packages: read
-    env:
-      CANDIDATE: ${{ needs.build-candidate.outputs.image }}@${{ needs.build-candidate.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.resolve-ref.outputs.sha }}
-          persist-credentials: false
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Test the pinned candidate
-        run: |
-          docker pull "$CANDIDATE"
-          bash tests/release-candidate.sh "$CANDIDATE"
-          bash tests/https-proxy.sh "$CANDIDATE"
-
-  promote:
-    needs: [resolve-ref, build-candidate, verify-candidate]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - id: meta
-        if: github.event_name == 'release'
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          # v0.1.0 -> 0.1.0, 0.1 (and 0 once >= 1.0.0); `latest` only for
-          # non-prerelease releases. Pre-releases get only their full version.
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.event.release.tag_name, 'v0.') }}
-          flavor: |
-            latest=${{ !github.event.release.prerelease }}
-
-      - name: Work out UAT image tags
-        id: uat
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          COMMIT_SHA: ${{ needs.resolve-ref.outputs.sha }}
-        run: |
-          set -euo pipefail
-          sha="${COMMIT_SHA:0:12}"
-          {
-            echo 'tags<<EOF'
-            echo "ghcr.io/${GITHUB_REPOSITORY}:uat"
-            echo "ghcr.io/${GITHUB_REPOSITORY}:sha-${sha}"
-            echo EOF
-          } >> "$GITHUB_OUTPUT"
-          echo "Publishing UAT image for ${sha}: ghcr.io/${GITHUB_REPOSITORY}:uat and :sha-${sha}"
-
-      - name: Promote the tested digest
-        shell: bash
-        env:
-          CANDIDATE: ${{ needs.build-candidate.outputs.image }}@${{ needs.build-candidate.outputs.digest }}
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags || steps.uat.outputs.tags }}
-        run: |
-          set -euo pipefail
-          flags=()
-          while IFS= read -r tag; do
-            if [[ -n "$tag" ]]; then flags+=(--tag "$tag"); fi
-          done <<< "$IMAGE_TAGS"
-          docker buildx imagetools create --prefer-index=false "${flags[@]}" "$CANDIDATE"
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

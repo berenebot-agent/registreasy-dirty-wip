@@ -3,7 +3,7 @@ name: Build and integration test
 on:
   push:
   pull_request:
-  # Reused by release.yml so images are only published after these tests pass.
+  # Reused by release.yml.
   workflow_call:
     inputs:
       ref:

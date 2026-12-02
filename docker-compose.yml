@@ -13,7 +13,7 @@ services:
       PULL_USERNAME: ${PULL_USERNAME:-pull}
       # Leave empty for anonymous pulls; set a password to require pull sign-in.
       PULL_PASSWORD: ${PULL_PASSWORD:-}
-      # Set to 1 when exposed to the internet (see docs/security.md).
+      # Set to 1 when exposed to the internet behind an HTTPS proxy, with TRUSTED_PROXY set.
       REQUIRE_HTTPS: ${REQUIRE_HTTPS:-0}
       TRUSTED_PROXY: ${TRUSTED_PROXY:-}
       TZ: ${TZ:-UTC}

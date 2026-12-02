@@ -9,12 +9,6 @@
 | 🔑 | **Push user** | Read, publish and delete images |
 | 👀 | **Pull user** | Read images only. Optional: skip it and allow unauthenticated pulls |
 
-<div align="center">
-
-<img src="docs/assets/inventory.png" alt="The Registreasy web inventory, showing repositories, tags, sizes and build dates" width="900">
-
-</div>
-
 ## Why Registreasy?
 
 - **One container, one port, one folder.** Everything lives in `./data`. Back it up and you're done.
@@ -66,9 +60,15 @@ docker pull registry.example.com/myapp:1.0.0
 
 Docker keeps one login per hostname, so log in as `push` on machines that publish.
 
-## Web page and deleting
+## Web Administration
 
 Sign in with either account. Pull sees a read-only list of repositories and tags with size, build date and digest. Push also gets **Delete** buttons that show what will go before you confirm. Deletes leave the registry online. The push user can schedule offline garbage collection or run it manually from **Garbage collection settings**. Pause pushes to a repository while you delete from it. Details: [docs/maintenance.md](docs/maintenance.md).
+
+<div align="center">
+
+<img src="docs/assets/inventory.png" alt="The Registreasy web inventory, showing repositories, tags, sizes and build dates" width="900">
+
+</div>
 
 ## Advanced
 
