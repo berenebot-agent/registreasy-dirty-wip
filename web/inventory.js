@@ -225,7 +225,7 @@ function renderTelemetry(state) {
   document.querySelector('#tel-never').textContent = 'Never collected: ' + state.never_collected;
   const lines = [undecided ? 'No choice made yet. Nothing is sent.' : LEVELS[state.level] + '.'];
   if (state.do_not_track) lines.push('DO_NOT_TRACK is set on the server, so nothing is sent whatever you choose.');
-  else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved, but reporting is unavailable on this server right now.');
+  else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved, but nothing is being sent: the data directory is not writable, or the collector client could not start.');
   telStatus.textContent = lines.join(' ');
   for (const b of document.querySelectorAll('[data-consent]')) b.setAttribute('aria-pressed', String(String(state.level) === b.dataset.consent));
 }

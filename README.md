@@ -71,7 +71,7 @@ Open the web inventory http://[yourhost]:5000 and sign in. The pull account prov
 
 Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
-Telemetry is optional and off until a signed-in user opts in (banner or **Settings → Privacy & Telemetry**); there is also a **Feedback** button. See [telemetry and feedback](docs/telemetry.md).
+Telemetry is optional and off until a signed-in user opts in (banner or **Settings → Privacy & Telemetry**); there is also a **Feedback** button. It is pseudonymous installation telemetry: counts and error categories only, never image names, tags or users, and you can preview exactly what each option sends and turn it off at any time. See [telemetry, privacy and feedback](docs/telemetry.md).
 
 <div align="center">
 
