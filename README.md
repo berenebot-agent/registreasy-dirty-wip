@@ -102,4 +102,9 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 
 ## Contributing and license
 
-Pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities via [SECURITY.md](SECURITY.md). Licensed under the [AGPL-3.0](LICENSE); running the unmodified image has no extra obligations.
+Pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities via [SECURITY.md](SECURITY.md). Registreasy's own code is licensed under the [AGPL-3.0](LICENSE).
+
+
+## Acknowledgements
+
+Registreasy builds on [CNCF Distribution](https://github.com/distribution/distribution), [Nginx](https://nginx.org/), [Alpine Linux](https://alpinelinux.org/), Python and [QuollCall](https://github.com/dellarb/quollcall). Thanks to the maintainers and contributors who make these projects possible. See [third-party software and licences](THIRD_PARTY_NOTICES.md) for details.
