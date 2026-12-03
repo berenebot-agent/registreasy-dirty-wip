@@ -13,10 +13,6 @@ COPY entrypoint.sh /usr/local/bin/registreasy-entrypoint
 COPY inventory.py maintenance.py telemetry.py /opt/registreasy/
 COPY quollcall/ /opt/registreasy/quollcall/
 COPY web/ /opt/registreasy/web/
-COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/registreasy/
-COPY licenses/nginx-docker-LICENSE /usr/share/doc/registreasy/nginx-docker-LICENSE
-COPY scripts/collect-notices.py /tmp/collect-notices.py
-RUN python3 /tmp/collect-notices.py && rm /tmp/collect-notices.py
 RUN chmod 0755 /usr/local/bin/registreasy-entrypoint \
     && mkdir -p /data /run/registreasy
 

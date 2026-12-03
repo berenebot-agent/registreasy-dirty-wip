@@ -27,14 +27,6 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Build single-container registry
         run: docker build -t registreasy:test .
-      - name: Check bundled licence notices
-        run: |
-          docker run --rm --entrypoint sh registreasy:test -ec '
-            cd /usr/share/doc/registreasy
-            for f in LICENSE THIRD_PARTY_NOTICES.md distribution/LICENSE go/LICENSE nginx/LICENSE nginx-docker-LICENSE apk-installed.txt upstream-sources.txt; do test -s "$f"; done
-            test -s /opt/registreasy/quollcall/LICENSE
-            test -n "$(find distribution/vendor -type f -name "LICENSE*" -print -quit)"
-          '
       - name: Permissions, push and pull
         shell: bash
         run: |

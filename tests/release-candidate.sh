@@ -33,7 +33,7 @@ trap 'cleanup "$?"' EXIT
 export PUSH_PASSWORD="$(openssl rand -hex 24)" PULL_PASSWORD="$(openssl rand -hex 24)"
 sed -n '/^```yaml$/,/^```$/p' "$root/README.md" | sed '1d; /^```$/,$d' |
     sed -e "s|^    image: .*|    image: $image|" \
-        -e 's|"${BIND_ADDRESS:-127.0.0.1}:${PORT:-5000}:5000"|"127.0.0.1::5000"|' \
+        -e 's|"5000:5000"|"127.0.0.1::5000"|' \
         -e "s|replace-with-a-long-random-push-password|$PUSH_PASSWORD|" \
         -e "s|replace-with-a-long-random-pull-password|$PULL_PASSWORD|" > "$work/source/compose.yaml"
 cp "$work/source/compose.yaml" "$work/restore/compose.yaml"

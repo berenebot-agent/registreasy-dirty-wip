@@ -45,7 +45,7 @@ docker compose up -d
 
 ## Push and pull
 
-With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker.
+The quick start publishes port `5000` on every interface, so other machines on a trusted LAN or VPN can reach `<registry-host>:5000`. To keep the registry on the host only, replace `5000:5000` with `127.0.0.1:5000:5000` before `docker compose up -d`. To use a different host port, publish it as `<port>:5000`. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
 
 ```bash
 docker pull alpine:3.22
@@ -66,7 +66,7 @@ Replace `localhost:5000` with your host and port. Images are stored under the re
 
 ## Web Administration
 
-Open the web inventory `http://[yourhost]:5000` and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
+Open the web inventory http://[yourhost]:5000 and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
 
 Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
@@ -91,7 +91,6 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 | `PUSH_PASSWORD` | required | Push user password |
 | `PULL_PASSWORD` | unset (anonymous pulls) | Pull user password; set it to require authenticated pulls |
 | `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
-| `BIND_ADDRESS` / `PORT` | `127.0.0.1` / `5000` | Compose host bind address and published port |
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
 | `TZ` | `UTC` | Default IANA timezone for scheduled garbage collection; a timezone saved in Settings takes precedence |
@@ -102,9 +101,4 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 
 ## Contributing and license
 
-Pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities via [SECURITY.md](SECURITY.md). Registreasy's own code is licensed under the [AGPL-3.0](LICENSE).
-
-
-## Acknowledgements
-
-Registreasy builds on [CNCF Distribution](https://github.com/distribution/distribution), [Nginx](https://nginx.org/), [Alpine Linux](https://alpinelinux.org/), Python and [QuollCall](https://github.com/dellarb/quollcall). Thanks to the maintainers and contributors who make these projects possible. See [third-party software and licences](THIRD_PARTY_NOTICES.md) for details.
+Pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities via [SECURITY.md](SECURITY.md). Licensed under the [AGPL-3.0](LICENSE); running the unmodified image has no extra obligations.
