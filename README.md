@@ -29,7 +29,7 @@ services:
     image: ghcr.io/dellarb/registreasy:latest
     restart: unless-stopped
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-5000}:5000"
+      - "5000:5000"
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
       PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit to allow pulls with no password
