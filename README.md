@@ -66,7 +66,7 @@ Replace `localhost:5000` with your host and port. Images are stored under the re
 
 ## Web Administration
 
-Open the web inventory http://[yourhost]:5000 and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
+Open the web inventory `http://[yourhost]:5000` and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
 
 Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
