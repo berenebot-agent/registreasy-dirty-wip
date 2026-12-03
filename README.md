@@ -45,7 +45,7 @@ docker compose up -d
 
 ## Push and pull
 
-The quick start binds to `127.0.0.1`, so only clients on the registry host can connect. For pulls and pushes from another machine on a trusted LAN or VPN, set `BIND_ADDRESS` in the Compose project's `.env` to the registry host's LAN or VPN IP (for example, `192.168.1.10`) and run `docker compose up -d`. Set `PORT` in the same file if you want a host port other than `5000`. Use that IP and port on the client. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
+With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker.
 
 ```bash
 docker pull alpine:3.22
