@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import logging
 import os
 import pathlib
 import re
@@ -1086,6 +1087,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["prune-index-children"]:
         prune_index_children()
         sys.exit(0)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     threading.Thread(target=maintenance.run_scheduler, daemon=True).start()
     telemetry.start()
     try:

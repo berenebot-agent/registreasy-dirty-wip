@@ -72,7 +72,11 @@ override is active. Explicit feedback still works.
 ## What an automatic report contains
 
 The first report is sent when telemetry is enabled. After that, reports are sent every **24 hours**
-(plus up to an hour of random jitter), plus one when the application version changes. The consent banner
+(plus up to an hour of random jitter), plus one when the application version changes. The container logs
+show when QuollCall accepts a report or when delivery could not be confirmed. These messages contain no
+report contents or installation identifier.
+
+The consent banner
 and the Privacy & Telemetry tab show a **live preview of each option**: the exact data object **Count
 my install** and **Share usage metadata** would send, side by side and independent of the current
 choice, so either can be reviewed before it is granted or widened. The preview is built with the SDK’s

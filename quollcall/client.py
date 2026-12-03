@@ -364,10 +364,20 @@ class Client:
             box: dict[str, float] = {}
             try:
                 self._report(token, revision, level, version, metrics, errors, box)
+            except CancelledError:
+                pass
             except QuollCallError as exc:
                 error = exc
+                response = exc if isinstance(exc, ResponseError) else exc.__cause__
+                if isinstance(response, ResponseError):
+                    log.warning("telemetry delivery not confirmed: %s (HTTP %d, %s)",
+                                type(exc).__name__, response.status, response.code or "no collector code")
+                else:
+                    log.warning("telemetry delivery not confirmed: %s", type(exc).__name__)
             except Exception as exc:
-                log.debug("quollcall report skipped: %s", type(exc).__name__)
+                log.warning("telemetry report failed: %s", type(exc).__name__)
+            else:
+                log.info("telemetry report accepted by QuollCall")
             if "attempted" in box:
                 attempted, not_before = box["attempted"], None
             with self._mu:
