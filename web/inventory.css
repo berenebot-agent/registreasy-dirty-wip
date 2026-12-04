@@ -80,3 +80,8 @@ button[aria-pressed=true]{background:#2053af;color:white;border-color:#2053af}
 .telemetry-banner [data-preview-body]{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
 .tel-preview pre{max-height:180px}
 a{color:#2053af}@media(prefers-color-scheme:dark){a{color:#9fc4ff}}
+
+.delete-meta { margin-top: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.delete-meta code { display: block; font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+.delete-meta div { color: #6f7e93; font-size: 14px; }
+#delete-dialog .tel-choice { margin-top: 20px; }

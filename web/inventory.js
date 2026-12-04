@@ -67,11 +67,6 @@ function showNotice(message, isError) {
   notice.classList.toggle('error', !!isError);
   notice.classList.remove('hidden');
 }
-function describe(plan) {
-  const target = plan.scope === 'repository' ? plan.repository : plan.repository + ':' + plan.tag;
-  return 'Delete from ' + target + '?\n\nTags affected: ' + plan.tags.join(', ')
-    + '\nConfirm pushes to this repository are paused. Resume after the delete finishes.';
-}
 function showDeleteResult(message, detail, isError) {
   deleteResult.replaceChildren(el('strong', '', message));
   if (detail.length) {
@@ -82,34 +77,88 @@ function showDeleteResult(message, detail, isError) {
   deleteResult.classList.toggle('error', isError);
   deleteResult.classList.remove('hidden');
 }
-async function deleteFlow(repo, tag) {
-  deleteResult.classList.add('hidden');
-  if (!window.confirm('Pause pushes to ' + repo + ' before previewing. Continue once publishers have finished pushing.')) return;
-  let confirming = false;
-  try {
-    const body = tag ? { repo, tag } : { repo };
-    const plan = await callDelete({ ...body, preview: true });
-    if (!window.confirm(describe(plan))) return;
-    confirming = true;
-    const done = await callDelete({ ...body, plan_id: plan.plan_id });
-    const target = tag ? repo + ':' + tag : repo;
-    const message = {
-      confirmed: 'Deleted ' + target + '.',
-      partial: 'Partially deleted ' + target + '. Review the result before retrying.',
-      unknown: 'Delete outcome unknown for ' + target + '. Preview again before retrying.',
-      refused: 'The registry refused the delete for ' + target + '.',
-    };
-    showDeleteResult(message[done.outcome], done.outcomes, !done.deleted);
-    await load();
-  } catch (error) {
-    if (!session) return;
-    if (confirming && !error.definite) {
-      showDeleteResult('Delete outcome unknown. Preview again before retrying.', [], true);
-    } else {
-      showDeleteResult(error.message, [], true);
-    }
+const deleteDialog = document.querySelector('#delete-dialog');
+const deleteButtons = [...deleteDialog.querySelectorAll('[data-delete]')];
+const deleteError = document.querySelector('#delete-error');
+function deleteSummary(tag, info, plan) {
+  const lines = [];
+  if (tag) {
+    lines.push('Tag updated ' + formatted(info.tag_updated_at) + ' · Image built ' + formatted(info.built_at));
+  } else {
+    lines.push(plan.tags.length + (plan.tags.length === 1 ? ' tag: ' : ' tags: ') + plan.tags.join(', '));
+    lines.push('Last tagged ' + formatted(info.updated_at));
   }
+  return lines;
 }
+function watchRegistryReturn() {
+  // Collection stops the registry briefly: poll until it answers and is idle.
+  const check = async () => {
+    if (!session) return;
+    try {
+      const response = await api('/api/maintenance');
+      if (response.ok && !(await response.json()).active) return load();
+    } catch { /* registry offline; keep waiting */ }
+    setTimeout(check, 2000);
+  };
+  setTimeout(check, 2000);
+}
+async function deleteFlow(repo, tag, info) {
+  deleteResult.classList.add('hidden');
+  const target = tag ? repo + ':' + tag : repo;
+  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
+  const meta = document.querySelector('#delete-meta');
+  meta.replaceChildren(el('code', '', target));
+  deleteError.classList.add('hidden');
+  for (const button of deleteButtons) button.disabled = true;
+  document.querySelector('#delete-body').hidden = true;
+  deleteDialog.showModal();
+  let plan;
+  try {
+    plan = await callDelete({ ...(tag ? { repo, tag } : { repo }), preview: true });
+  } catch (error) {
+    if (!session) return deleteDialog.close();
+    deleteError.textContent = error.message;
+    deleteError.classList.remove('hidden');
+    return;
+  }
+  meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, info, plan).map(line => el('div', '', line)));
+  document.querySelector('#delete-body').hidden = false;
+  for (const button of deleteButtons) button.disabled = false;
+  const run = async collect => {
+    for (const button of deleteButtons) button.disabled = true;
+    try {
+      const done = await callDelete({ ...(tag ? { repo, tag } : { repo }), plan_id: plan.plan_id });
+      deleteDialog.close();
+      const message = {
+        confirmed: 'Deleted ' + target + '. Disk space is reclaimed at the next garbage collection.',
+        partial: 'Partially deleted ' + target + '. Review the result before retrying.',
+        unknown: 'Delete outcome unknown for ' + target + '. Preview again before retrying.',
+        refused: 'The registry refused the delete for ' + target + '.',
+      };
+      let text = message[done.outcome];
+      if (collect && done.outcome === 'confirmed') {
+        try {
+          const response = await api('/api/maintenance', 'POST', 'gc-run', {});
+          if (response.status === 401) return showSignin(EXPIRED);
+          if (!response.ok) throw Error((await response.json().catch(() => ({}))).message || 'HTTP ' + response.status);
+          text = 'Deleted ' + target + '. Garbage collection started; the registry is briefly offline.';
+          watchRegistryReturn();
+        } catch (error) {
+          text += ' Garbage collection could not be started: ' + error.message;
+        }
+      }
+      showDeleteResult(text, done.outcomes, !done.deleted);
+      await load();
+    } catch (error) {
+      if (!session) return deleteDialog.close();
+      deleteDialog.close();
+      showDeleteResult(!error.definite ? 'Delete outcome unknown. Preview again before retrying.' : error.message, [], true);
+    }
+  };
+  deleteDialog.querySelector('[data-delete="confirm"]').onclick = () => run(false);
+  deleteDialog.querySelector('[data-delete="collect"]').onclick = () => run(true);
+}
+document.querySelector('#delete-cancel').addEventListener('click', () => deleteDialog.close());
 async function loadMaintenance(action, body) {
   const currentSession = session;
   gcFields.disabled = true;
@@ -358,7 +407,7 @@ function render() {
     const head = el('div','repo-head');
     const actions = el('div','repo-actions');
     actions.append(el('div','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
-    if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null)));
+    if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null, repo)));
     head.append(el('div','repo-title',repo.name), actions);
     card.append(head);
     if (tags.length) {
@@ -394,7 +443,7 @@ function render() {
         digestCell.append(digest); row.append(digestCell);
         if (canDelete) {
           const cell = el('td','actions');
-          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, tag.tag)));
+          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, tag.tag, tag)));
           row.append(cell);
         }
         tbody.append(row);

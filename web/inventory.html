@@ -114,6 +114,20 @@
   </form>
   <div id="feedback-thanks" role="status" hidden><p>Thanks, your feedback was sent.</p><div class="tel-choice"><button type="button" class="ghost" id="feedback-ok">OK</button></div></div>
 </dialog>
+<dialog id="delete-dialog" class="maintenance" aria-labelledby="delete-title">
+  <h2 id="delete-title">Delete:</h2>
+  <div id="delete-meta" class="delete-meta"></div>
+  <div id="delete-body" hidden>
+    <p class="tel-note"><strong>Delete:</strong> Removes the image from the registry. Disk space is reclaimed the next time garbage collection runs.</p>
+    <p class="tel-note"><strong>Delete and collect now:</strong> Removes the image from the registry and runs garbage collection straight away. The registry will be briefly offline: pushes and pulls fail until it finishes.</p>
+  </div>
+  <p class="form-error hidden" id="delete-error" role="alert"></p>
+  <div class="tel-choice">
+    <button type="button" class="ghost" id="delete-cancel">Cancel</button>
+    <button type="button" class="danger" data-delete="confirm" disabled>Delete</button>
+    <button type="button" class="danger" data-delete="collect" disabled>Delete and collect now</button>
+  </div>
+</dialog>
 <div id="delete-result" class="notice delete-result hidden" role="status"></div>
 <label for="filter" class="filter-label">Filter repositories or tags</label>
 <input id="filter" type="search" placeholder="Search images or versions…" autocomplete="off">
