@@ -2,8 +2,6 @@ version: 0.1
 
 log:
   level: warn
-  accesslog:
-    disabled: true
 
 storage:
   filesystem:

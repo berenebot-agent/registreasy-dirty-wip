@@ -105,7 +105,7 @@ function watchRegistryReturn() {
 async function deleteFlow(repo, tag, info) {
   deleteResult.classList.add('hidden');
   const target = tag ? repo + ':' + tag : repo;
-  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
+  document.querySelector('#delete-title').textContent = tag ? 'Delete ' + target + '?' : 'Delete all of ' + repo + '?';
   const meta = document.querySelector('#delete-meta');
   meta.replaceChildren(el('code', '', target));
   deleteError.classList.add('hidden');
