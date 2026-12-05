@@ -377,14 +377,18 @@ const feedbackForm = document.querySelector('#feedback-form');
 const feedbackError = document.querySelector('#feedback-error');
 const feedbackSubmit = document.querySelector('#feedback-submit');
 const feedbackThanks = document.querySelector('#feedback-thanks');
+const feedbackIntro = document.querySelector('#feedback-intro');
 document.querySelector('#feedback-open').addEventListener('click', () => {
   feedbackForm.hidden = false;
+  feedbackIntro.hidden = false;
   feedbackThanks.hidden = true;
   feedbackError.classList.add('hidden');
   feedbackDialog.showModal();
 });
 document.querySelector('#feedback-close').addEventListener('click', () => feedbackDialog.close());
 document.querySelector('#feedback-cancel').addEventListener('click', () => feedbackDialog.close());
+document.querySelector('#feedback-ok').addEventListener('click', () => feedbackDialog.close());
+feedbackDialog.addEventListener('close', () => { feedbackForm.hidden = false; feedbackIntro.hidden = false; feedbackThanks.hidden = true; });
 feedbackForm.elements.message.addEventListener('input', event => {
   document.querySelector('#feedback-count').textContent = event.target.value.length.toLocaleString() + ' / 5,000';
 });
@@ -403,6 +407,7 @@ feedbackForm.addEventListener('submit', async event => {
     feedbackForm.reset();
     document.querySelector('#feedback-count').textContent = '0 / 5,000';
     feedbackForm.hidden = true;
+    feedbackIntro.hidden = true;
     feedbackThanks.hidden = false;
     document.querySelector('#feedback-ok').focus();
   } catch (error) {
