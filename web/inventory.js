@@ -100,6 +100,14 @@ async function maintenanceState() {
 }
 // Server bounds: 30s drain + 30s lock + 900s collection (GC_*_SECONDS defaults), plus slack.
 const GC_WAIT_MS = 20 * 60 * 1000;
+// Plain-language last-run outcomes (entrypoint.sh); unknown values fall back to the raw token.
+const GC_OUTCOMES = {
+  completed: 'completed',
+  drain_timeout: 'skipped because the registry was busy; nothing was freed',
+  lock_timeout: 'skipped because a delete was still in progress; nothing was freed',
+  timed_out: 'stopped after exceeding its time limit',
+  failed: 'failed',
+};
 async function runGc(wait) {
   // Start collection, then poll (the registry is offline for a while) until this run has finished.
   // Polls fail while nginx is down, so only the overall deadline (or the user) ends a stuck wait.
@@ -176,7 +184,7 @@ async function deleteFlow(repo, tag, info) {
           deleteCancel.disabled = false;
           deleteWait = wait;
           text = await runGc(wait) === 'background'
-            ? 'Deleted ' + target + '. Garbage collection is still running; check Settings for the result.'
+            ? 'Deleted ' + target + '. Garbage collection continues in the background; its result will appear in Settings.'
             : 'Deleted ' + target + ' and garbage collection completed.';
         } catch (error) {
           if (!session) return deleteDialog.close();
@@ -238,8 +246,8 @@ async function loadMaintenance(action, body) {
     gcStatus.textContent = [
       state.active ? 'Maintenance requested. Registry access will be interrupted.' : next,
       'Time zone: ' + state.timezone + '.',
-      state.cleanup_pending ? 'Cleanup pending.' : '',
-      last ? 'Last run ' + last.outcome + ' on ' + formatted(last.finished_at, state.timezone) + '.' : '',
+      state.cleanup_pending ? 'Some deleted data still uses disk space; the next run collects it.' : '',
+      last ? 'Last run (' + formatted(last.finished_at, state.timezone) + '): ' + (GC_OUTCOMES[last.outcome] || last.outcome) + '.' : '',
     ].filter(Boolean).join(' ');
     if (state.active) {
       gcTimer = setTimeout(watchMaintenance, 2000);
