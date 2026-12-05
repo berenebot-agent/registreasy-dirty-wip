@@ -41,12 +41,12 @@ function el(name, className, value) {
 }
 // Every API call sends the session cookie (same origin only). State-changing
 // calls add X-Registreasy-Action, which a cross-site page cannot send.
-function api(path, method, action, body) {
+function api(path, method, action, body, signal) {
   const headers = {};
   if (action) headers['X-Registreasy-Action'] = action;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   return fetch(path, {
-    method: method || 'GET', cache: 'no-store', credentials: 'same-origin', headers,
+    method: method || 'GET', cache: 'no-store', credentials: 'same-origin', headers, signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
@@ -106,11 +106,19 @@ function deleteSummary(tag, info, plan) {
 }
 const deleteBusy = document.querySelector('#delete-busy');
 const deleteCancel = document.querySelector('#delete-cancel');
-async function maintenanceState() {
-  const response = await api('/api/maintenance');
-  if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
-  if (!response.ok) throw Error('HTTP ' + response.status);
-  return response.json();
+// A poll is abandoned after this long. The registry's nginx accepts the connection and then holds it while
+// it drains, so a request can outlive the deadline instead of failing; every wait below re-checks the
+// deadline and the session after a timed-out poll rather than waiting on one fetch forever.
+const POLL_TIMEOUT_MS = 5000;
+async function maintenanceState(timeout) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await api('/api/maintenance', 'GET', undefined, undefined, controller.signal);
+    if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
+    if (!response.ok) throw Error('HTTP ' + response.status);
+    return await response.json();
+  } finally { clearTimeout(timer); }
 }
 // Server bounds: 30s drain + 30s lock + 900s collection (GC_*_SECONDS defaults), plus slack.
 const GC_WAIT_MS = 20 * 60 * 1000;
@@ -124,8 +132,8 @@ const GC_OUTCOMES = {
 };
 async function runGc(wait) {
   // Start collection, then poll (the registry is offline for a while) until this run has finished.
-  // Polls fail while nginx is down, so only the overall deadline (or the user) ends a stuck wait.
-  const before = (await maintenanceState()).last_run?.finished_at;
+  // Polls fail or hang while nginx drains, so only the overall deadline (or the user) ends a stuck wait.
+  const before = (await maintenanceState(POLL_TIMEOUT_MS)).last_run?.finished_at;
   const response = await api('/api/maintenance', 'POST', 'gc-run', {});
   if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
   if (!response.ok) throw Error((await response.json().catch(() => ({}))).message || 'HTTP ' + response.status);
@@ -136,9 +144,10 @@ async function runGc(wait) {
     if (wait.background) return 'background';
     if (Date.now() > deadline) throw Error('still running or the server is unreachable; check Settings');
     let state;
-    try { state = await maintenanceState(); } catch (error) {
+    try { state = await maintenanceState(Math.min(POLL_TIMEOUT_MS, Math.max(1000, deadline - Date.now()))); }
+    catch (error) {
       if (!session) throw error;
-      continue; // registry offline; keep waiting
+      continue; // registry offline or a hung poll; the next pass re-checks the deadline
     }
     const last = state.last_run;
     if (!state.active && last && last.finished_at !== before) {
@@ -243,15 +252,21 @@ async function loadMaintenance(action, body) {
   const currentSession = session;
   gcFields.disabled = true;
   try {
-    const response = await api('/api/maintenance', action ? 'POST' : 'GET', action, body);
+    let state;
+    if (action) {
+      const response = await api('/api/maintenance', 'POST', action, body);
+      if (session !== currentSession || !maintenance.open) return;
+      if (response.status === 401) return showSignin(EXPIRED);
+      state = await response.json();
+      if (!response.ok) {
+        const error = Error(state.message || 'Garbage collection status unavailable.');
+        error.definite = response.status < 500;
+        throw error;
+      }
+    } else state = await maintenanceState(POLL_TIMEOUT_MS).catch(error => {
+      throw Error(error?.name === 'AbortError' ? 'The registry did not answer in time.' : error.message);
+    });
     if (session !== currentSession || !maintenance.open) return;
-    if (response.status === 401) return showSignin(EXPIRED);
-    const state = await response.json();
-    if (!response.ok) {
-      const error = Error(state.message || 'Garbage collection status unavailable.');
-      error.definite = response.status < 500;
-      throw error;
-    }
     gcEnabled.checked = state.enabled;
     gcTime.value = state.time;
     gcTimezone.value = state.timezone;
@@ -605,6 +620,13 @@ function showSignin(message) {
   clearTimeout(gcTimer);
   if (maintenance.open) maintenance.close();
   if (feedbackDialog.open) feedbackDialog.close();
+  // A delete in progress may still be awaiting a fetch; make sure it cannot reopen or write to the dialog.
+  ++deleteSeq;
+  deleteWait = null;
+  if (deleteDialog.open) deleteDialog.close();
+  deleteBusy.classList.add('hidden');
+  deleteCancel.disabled = false;
+  deleteCancel.textContent = 'Cancel';
   banner.classList.add('hidden');
   document.querySelector('#feedback-open').classList.add('hidden');
   deleteResult.classList.add('hidden');
