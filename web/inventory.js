@@ -609,9 +609,11 @@ async function load() {
 // suppress the browser's autofill dropdown.
 let firstRender = true;
 function resetSigninForm() {
-  document.querySelector('#password').value = '';
   signinError.classList.add('hidden');
+  // On the first render, leave the field alone: the browser may already have
+  // autofilled the saved password, and clearing it would discard that.
   if (firstRender) { firstRender = false; return; }
+  document.querySelector('#password').value = '';
   const username = document.querySelector('#username');
   (username.value ? document.querySelector('#password') : username).focus();
 }
