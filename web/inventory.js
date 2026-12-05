@@ -553,9 +553,16 @@ async function load() {
   } finally { refresh.disabled=false; }
   await getHealth();
 }
+// The sign-in card is in the initial markup, visible, and only hidden once a
+// session is found: password managers scan the page at load and ignore fields
+// inside a display:none section, so a card revealed later is never autofilled.
+// firstRender keeps that initial card free of programmatic focus, which would
+// suppress the browser's autofill dropdown.
+let firstRender = true;
 function resetSigninForm() {
   document.querySelector('#password').value = '';
   signinError.classList.add('hidden');
+  if (firstRender) { firstRender = false; return; }
   const username = document.querySelector('#username');
   (username.value ? document.querySelector('#password') : username).focus();
 }
