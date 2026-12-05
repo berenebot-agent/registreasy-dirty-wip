@@ -94,13 +94,15 @@ document.querySelector('#delete-result-close').addEventListener('click', hideDel
 const deleteDialog = document.querySelector('#delete-dialog');
 const deleteButtons = [...deleteDialog.querySelectorAll('[data-delete]')];
 const deleteError = document.querySelector('#delete-error');
-function deleteSummary(tag, info, plan) {
+// Only what the preview itself guarantees is shown here: the digests and tags the server will act on.
+// Dates from the rendered inventory would be as old as the last load, so they are left in the table.
+function deleteSummary(tag, plan) {
   const lines = [];
   if (tag) {
-    lines.push('Tag updated ' + formatted(info.tag_updated_at) + ' · Image built ' + formatted(info.built_at));
+    lines.push('Removes ' + plan.digests.join(', '));
   } else {
     lines.push(plan.tags.length + (plan.tags.length === 1 ? ' tag: ' : ' tags: ') + plan.tags.join(', '));
-    lines.push('Last tagged ' + formatted(info.updated_at));
+    lines.push('Removes ' + plan.digests.length + (plan.digests.length === 1 ? ' manifest' : ' manifests'));
   }
   return lines;
 }
@@ -157,7 +159,7 @@ async function runGc(wait) {
   }
 }
 let deleteSeq = 0;
-async function deleteFlow(repo, tag, info) {
+async function deleteFlow(repo, tag) {
   hideDeleteResult();
   const target = tag ? repo + ':' + tag : repo;
   document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
@@ -180,7 +182,7 @@ async function deleteFlow(repo, tag, info) {
   }
   // A preview that returns after Cancel (or after another delete opened) must not take over the dialog.
   if (flow !== deleteSeq || !deleteDialog.open) return;
-  meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, info, plan).map(line => el('div', '', line)));
+  meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, plan).map(line => el('div', '', line)));
   document.querySelector('#delete-body').hidden = false;
   for (const button of deleteButtons) button.disabled = false;
   const run = async collect => {
@@ -509,7 +511,7 @@ function render() {
     const head = el('div','repo-head');
     const actions = el('div','repo-actions');
     actions.append(el('div','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
-    if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null, repo)));
+    if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null)));
     head.append(el('div','repo-title',repo.name), actions);
     card.append(head);
     if (tags.length) {
@@ -545,7 +547,7 @@ function render() {
         digestCell.append(digest); row.append(digestCell);
         if (canDelete) {
           const cell = el('td','actions');
-          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, tag.tag, tag)));
+          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, tag.tag)));
           row.append(cell);
         }
         tbody.append(row);
