@@ -25,15 +25,15 @@
   </div>
 </header>
 
-<section id="signin" class="signin hidden" aria-labelledby="signin-title">
+<section id="signin" class="signin" aria-labelledby="signin-title">
   <div class="signin-card">
     <h1 id="signin-title">Sign in</h1>
     <p class="signin-lede">Sign in with the pull account to browse, or the push account to also delete images.</p>
     <form id="signin-form" method="post" action="/api/session" autocomplete="on">
       <label for="username">Username</label>
-      <input id="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <label for="password">Password</label>
-      <input id="password" type="password" autocomplete="current-password" required>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
       <div id="signin-error" class="form-error hidden" role="alert"></div>
       <button id="signin-submit" type="submit" class="primary">Sign in</button>
     </form>
@@ -87,7 +87,7 @@
   <div id="panel-privacy" role="tabpanel" aria-labelledby="tab-privacy" hidden>
     <h3>Telemetry</h3>
     <p id="tel-status" role="status">Loading…</p>
-    <div class="tel-choice" role="group" aria-label="Telemetry choice">
+    <div class="tel-choice" id="tel-choice" role="group" aria-label="Telemetry choice">
       <button type="button" class="ghost" data-consent="1">Count my install</button>
       <button type="button" class="ghost" data-consent="2">Share usage metadata</button>
       <button type="button" class="ghost" data-consent="0">Disable telemetry</button>
@@ -103,7 +103,7 @@
 </dialog>
 <dialog id="feedback-dialog" class="maintenance" aria-labelledby="feedback-title">
   <div class="settings-heading"><h2 id="feedback-title">Feedback</h2><button id="feedback-close" type="button" class="ghost" aria-label="Close feedback">Close</button></div>
-  <p class="tel-note">Email <a href="mailto:registreasy@hgolabs.com">registreasy@hgolabs.com</a> or open an issue on <a href="https://github.com/dellarb/registreasy" target="_blank" rel="noopener noreferrer">GitHub ↗</a>. Or send it from here:</p>
+  <p class="tel-note" id="feedback-intro">Email <a href="mailto:registreasy@hgolabs.com">registreasy@hgolabs.com</a> or open an issue on <a href="https://github.com/dellarb/registreasy" target="_blank" rel="noopener noreferrer">GitHub ↗</a>. Or send it from here:</p>
   <form id="feedback-form" class="feedback-form" autocomplete="off">
     <label>Category <select name="type"><option value="general">General feedback</option><option value="feature_request">Feature request</option><option value="bug">Bug report</option></select></label>
     <label>Subject <small>(optional)</small><input name="subject" type="text" maxlength="200"></label>
@@ -114,7 +114,26 @@
   </form>
   <div id="feedback-thanks" role="status" hidden><p>Thanks, your feedback was sent.</p><div class="tel-choice"><button type="button" class="ghost" id="feedback-ok">OK</button></div></div>
 </dialog>
-<div id="delete-result" class="notice delete-result hidden" role="status"></div>
+<dialog id="delete-dialog" class="maintenance" aria-labelledby="delete-title">
+  <h2 id="delete-title">Delete:</h2>
+  <div id="delete-meta" class="delete-meta"></div>
+  <div id="delete-body" hidden>
+    <p class="tel-note"><strong>Before you delete:</strong> Make sure nothing is being pushed to this repository. A push that arrives while the delete runs stops it with a 'registry changed' error, and nothing is removed.</p>
+    <p class="tel-note"><strong>Delete:</strong> Removes the image from the registry. Disk space is reclaimed the next time garbage collection runs.</p>
+    <p class="tel-note"><strong>Delete and collect now:</strong> Removes the image from the registry and runs garbage collection straight away. The registry will be briefly offline: pushes and pulls fail until it finishes.</p>
+  </div>
+  <p class="delete-busy hidden" id="delete-busy" role="status"><i class="spinner" aria-hidden="true"></i><span></span></p>
+  <p class="form-error hidden" id="delete-error" role="alert"></p>
+  <div class="tel-choice">
+    <button type="button" class="ghost" id="delete-cancel">Cancel</button>
+    <button type="button" class="danger" data-delete="confirm" disabled>Delete</button>
+    <button type="button" class="danger" data-delete="collect" disabled>Delete and collect now</button>
+  </div>
+</dialog>
+<div id="delete-result" class="toast hidden" role="status" aria-live="polite">
+  <div class="toast-body"></div>
+  <button id="delete-result-close" type="button" class="toast-close" aria-label="Dismiss">&times;</button>
+</div>
 <label for="filter" class="filter-label">Filter repositories or tags</label>
 <input id="filter" type="search" placeholder="Search images or versions…" autocomplete="off">
 <div id="notice" class="notice" role="status">Loading inventory…</div>

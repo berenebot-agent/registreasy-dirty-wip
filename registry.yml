@@ -2,6 +2,11 @@ version: 0.1
 
 log:
   level: warn
+  # Nginx is the only public listener and logs the real client address. This
+  # registry sits behind it on loopback, so its access log could only ever say
+  # 127.0.0.1. See docs/maintenance.md to re-enable it while debugging.
+  accesslog:
+    disabled: true
 
 storage:
   filesystem:

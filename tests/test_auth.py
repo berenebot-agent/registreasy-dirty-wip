@@ -279,7 +279,7 @@ class HandlerTest(unittest.TestCase):
                            headers={"Authorization": "Basic cHVzaDpwdy1wdXNo", "X-Registreasy-Action": "delete"})[0]
         self.assertEqual(status, 200)
 
-    def test_telemetry_and_feedback_are_open_to_either_account_but_not_anonymous(self):
+    def test_telemetry_view_and_feedback_open_to_either_account_consent_push_only(self):
         import tempfile, telemetry
         pull = {"Authorization": "Basic cHVsbDpwdy1wdWxs"}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(telemetry, "DATA", pathlib.Path(tmp)), \
@@ -288,12 +288,20 @@ class HandlerTest(unittest.TestCase):
             status, _, state = self.call("GET", "/api/telemetry", headers=pull)
             self.assertEqual((status, state["level"], state["reporting"]), (200, None, False))
             self.assertEqual(self.call("POST", "/api/telemetry", {"level": 2})[0], 401)
-            self.assertEqual(self.call("POST", "/api/telemetry", {"level": 2}, headers=pull)[0], 403)  # needs action header
+            push = {"Authorization": "Basic cHVzaDpwdy1wdXNo"}
+            status, _, refused = self.call("POST", "/api/telemetry", {"level": 1},
+                                          headers={**pull, "X-Registreasy-Action": "telemetry-consent"})
+            self.assertEqual(status, 403)  # push only
+            # The UI shows this message, so a refusal must not read like a save failure.
+            self.assertIn("publisher", refused["message"])
+            self.assertFalse(refused.get("message", "").startswith("Could not save"))
+            self.assertIsNone(self.call("GET", "/api/telemetry", headers=pull)[2]["level"])  # nothing changed
+            self.assertEqual(self.call("POST", "/api/telemetry", {"level": 2}, headers=push)[0], 403)  # needs action header
             for bad in (3, "2", True, None):
                 self.assertEqual(self.call("POST", "/api/telemetry", {"level": bad},
-                                           headers={**pull, "X-Registreasy-Action": "telemetry-consent"})[0], 400)
+                                           headers={**push, "X-Registreasy-Action": "telemetry-consent"})[0], 400)
             status, _, state = self.call("POST", "/api/telemetry", {"level": 1},
-                                         headers={**pull, "X-Registreasy-Action": "telemetry-consent"})
+                                         headers={**push, "X-Registreasy-Action": "telemetry-consent"})
             self.assertEqual((status, state["level"]), (200, 1))
             self.assertEqual(self.call("GET", "/api/telemetry", headers=pull)[2]["level"], 1)
             (pathlib.Path(tmp) / telemetry.STATE).write_text('{"level": 9, "policy_version": 1}')

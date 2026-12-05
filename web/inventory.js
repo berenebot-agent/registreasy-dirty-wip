@@ -41,12 +41,12 @@ function el(name, className, value) {
 }
 // Every API call sends the session cookie (same origin only). State-changing
 // calls add X-Registreasy-Action, which a cross-site page cannot send.
-function api(path, method, action, body) {
+function api(path, method, action, body, signal) {
   const headers = {};
   if (action) headers['X-Registreasy-Action'] = action;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   return fetch(path, {
-    method: method || 'GET', cache: 'no-store', credentials: 'same-origin', headers,
+    method: method || 'GET', cache: 'no-store', credentials: 'same-origin', headers, signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
@@ -67,62 +67,208 @@ function showNotice(message, isError) {
   notice.classList.toggle('error', !!isError);
   notice.classList.remove('hidden');
 }
-function describe(plan) {
-  const target = plan.scope === 'repository' ? plan.repository : plan.repository + ':' + plan.tag;
-  return 'Delete from ' + target + '?\n\nTags affected: ' + plan.tags.join(', ')
-    + '\nConfirm pushes to this repository are paused. Resume after the delete finishes.';
+// A successful delete is confirmed by a toast that fades after a few seconds; anything the user has to
+// act on (a partial or unknown outcome, a collected failure) stays until dismissed.
+const TOAST_MS = 6000;
+let toastTimer;
+function hideDeleteResult() {
+  clearTimeout(toastTimer);
+  deleteResult.classList.add('hidden');
 }
 function showDeleteResult(message, detail, isError) {
-  deleteResult.replaceChildren(el('strong', '', message));
+  const body = el('div', 'toast-body');
+  body.append(el('strong', '', message));
   if (detail.length) {
     const items = el('ul');
     for (const entry of detail) items.append(el('li', '', entry.status + ' · ' + entry.digest));
-    deleteResult.append(items);
+    body.append(items);
   }
+  deleteResult.replaceChildren(body, document.querySelector('#delete-result-close'));
   deleteResult.classList.toggle('error', isError);
   deleteResult.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  const sticky = isError || detail.some(entry => entry.status !== 'deleted');
+  if (!sticky) toastTimer = setTimeout(hideDeleteResult, TOAST_MS);
 }
-async function deleteFlow(repo, tag) {
-  deleteResult.classList.add('hidden');
-  if (!window.confirm('Pause pushes to ' + repo + ' before previewing. Continue once publishers have finished pushing.')) return;
-  let confirming = false;
+document.querySelector('#delete-result-close').addEventListener('click', hideDeleteResult);
+const deleteDialog = document.querySelector('#delete-dialog');
+const deleteButtons = [...deleteDialog.querySelectorAll('[data-delete]')];
+const deleteError = document.querySelector('#delete-error');
+// Only what the preview itself guarantees is shown here: the digests and tags the server will act on.
+// Dates from the rendered inventory would be as old as the last load, so they are left in the table.
+function deleteSummary(tag, plan) {
+  const lines = [];
+  if (tag) {
+    lines.push('Removes ' + plan.digests.join(', '));
+  } else {
+    lines.push(plan.tags.length + (plan.tags.length === 1 ? ' tag: ' : ' tags: ') + plan.tags.join(', '));
+    lines.push('Removes ' + plan.digests.length + (plan.digests.length === 1 ? ' manifest' : ' manifests'));
+  }
+  return lines;
+}
+const deleteBusy = document.querySelector('#delete-busy');
+const deleteCancel = document.querySelector('#delete-cancel');
+// A poll is abandoned after this long. The registry's nginx accepts the connection and then holds it while
+// it drains, so a request can outlive the deadline instead of failing; every wait below re-checks the
+// deadline and the session after a timed-out poll rather than waiting on one fetch forever.
+const POLL_TIMEOUT_MS = 5000;
+async function maintenanceState(timeout) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
-    const body = tag ? { repo, tag } : { repo };
-    const plan = await callDelete({ ...body, preview: true });
-    if (!window.confirm(describe(plan))) return;
-    confirming = true;
-    const done = await callDelete({ ...body, plan_id: plan.plan_id });
-    const target = tag ? repo + ':' + tag : repo;
-    const message = {
-      confirmed: 'Deleted ' + target + '.',
-      partial: 'Partially deleted ' + target + '. Review the result before retrying.',
-      unknown: 'Delete outcome unknown for ' + target + '. Preview again before retrying.',
-      refused: 'The registry refused the delete for ' + target + '.',
-    };
-    showDeleteResult(message[done.outcome], done.outcomes, !done.deleted);
-    await load();
-  } catch (error) {
-    if (!session) return;
-    if (confirming && !error.definite) {
-      showDeleteResult('Delete outcome unknown. Preview again before retrying.', [], true);
-    } else {
-      showDeleteResult(error.message, [], true);
+    const response = await api('/api/maintenance', 'GET', undefined, undefined, controller.signal);
+    if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
+    if (!response.ok) throw Error('HTTP ' + response.status);
+    return await response.json();
+  } finally { clearTimeout(timer); }
+}
+// Server bounds: 30s drain + 30s lock + 900s collection (GC_*_SECONDS defaults), plus slack.
+const GC_WAIT_MS = 20 * 60 * 1000;
+// Plain-language last-run outcomes (entrypoint.sh); unknown values fall back to the raw token.
+const GC_OUTCOMES = {
+  completed: 'completed',
+  drain_timeout: 'skipped because the registry was busy; nothing was freed',
+  lock_timeout: 'skipped because a delete was still in progress; nothing was freed',
+  timed_out: 'stopped after exceeding its time limit',
+  failed: 'failed',
+};
+async function runGc(wait) {
+  // Start collection, then poll (the registry is offline for a while) until this run has finished.
+  // Polls fail or hang while nginx drains, so only the overall deadline (or the user) ends a stuck wait.
+  const before = (await maintenanceState(POLL_TIMEOUT_MS)).last_run?.finished_at;
+  const response = await api('/api/maintenance', 'POST', 'gc-run', {});
+  if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
+  if (!response.ok) throw Error((await response.json().catch(() => ({}))).message || 'HTTP ' + response.status);
+  const deadline = Date.now() + GC_WAIT_MS;
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    if (!session) throw Error('Signed out');
+    if (wait.background) return 'background';
+    if (Date.now() > deadline) throw Error('still running or the server is unreachable; check Settings');
+    let state;
+    try { state = await maintenanceState(Math.min(POLL_TIMEOUT_MS, Math.max(1000, deadline - Date.now()))); }
+    catch (error) {
+      if (!session) throw error;
+      continue; // registry offline or a hung poll; the next pass re-checks the deadline
+    }
+    const last = state.last_run;
+    if (!state.active && last && last.finished_at !== before) {
+      if (last.outcome === 'completed') return;
+      throw Error('outcome was ' + last.outcome);
     }
   }
 }
+let deleteSeq = 0;
+async function deleteFlow(repo, tag) {
+  hideDeleteResult();
+  const target = tag ? repo + ':' + tag : repo;
+  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
+  const meta = document.querySelector('#delete-meta');
+  meta.replaceChildren(el('code', '', target));
+  deleteError.classList.add('hidden');
+  for (const button of deleteButtons) button.disabled = true;
+  document.querySelector('#delete-body').hidden = true;
+  const flow = ++deleteSeq;
+  deleteDialog.showModal();
+  let plan;
+  try {
+    plan = await callDelete({ ...(tag ? { repo, tag } : { repo }), preview: true });
+  } catch (error) {
+    if (flow !== deleteSeq || !deleteDialog.open) return;
+    if (!session) return deleteDialog.close();
+    deleteError.textContent = error.message;
+    deleteError.classList.remove('hidden');
+    return;
+  }
+  // A preview that returns after Cancel (or after another delete opened) must not take over the dialog.
+  if (flow !== deleteSeq || !deleteDialog.open) return;
+  meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, plan).map(line => el('div', '', line)));
+  document.querySelector('#delete-body').hidden = false;
+  for (const button of deleteButtons) button.disabled = false;
+  const run = async collect => {
+    for (const button of deleteButtons) button.disabled = true;
+    deleteCancel.disabled = true;
+    deleteError.classList.add('hidden');
+    const busy = text => { deleteBusy.querySelector('span').textContent = text; deleteBusy.classList.remove('hidden'); };
+    const stopBusy = () => { deleteBusy.classList.add('hidden'); deleteCancel.disabled = false; deleteCancel.textContent = 'Cancel'; };
+    const wait = { background: false };
+    try {
+      busy('Deleting…');
+      const done = await callDelete({ ...(tag ? { repo, tag } : { repo }), plan_id: plan.plan_id });
+      const message = {
+        confirmed: 'Deleted ' + target + '. Disk space is reclaimed at the next garbage collection.',
+        partial: 'Partially deleted ' + target + '. Review the result before retrying.',
+        unknown: 'Delete outcome unknown for ' + target + '. Preview again before retrying.',
+        refused: 'The registry refused the delete for ' + target + '.',
+      };
+      let text = message[done.outcome];
+      if (collect && done.outcome === 'confirmed') {
+        busy('Deleted. Running garbage collection; the registry is briefly offline…');
+        try {
+          deleteCancel.textContent = 'Continue in background';
+          deleteCancel.disabled = false;
+          deleteWait = wait;
+          text = await runGc(wait) === 'background'
+            ? 'Deleted ' + target + '. Garbage collection continues in the background; its result will appear in Settings.'
+            : 'Deleted ' + target + ' and garbage collection completed.';
+        } catch (error) {
+          if (!session) return deleteDialog.close();
+          stopBusy();
+          deleteError.textContent = 'Deleted ' + target + ', but garbage collection did not complete: ' + error.message;
+          deleteError.classList.remove('hidden');
+          await load();
+          return;
+        } finally {
+          deleteWait = null;
+        }
+      }
+      stopBusy();
+      deleteDialog.close();
+      showDeleteResult(text, done.outcomes, !done.deleted);
+      await load();
+    } catch (error) {
+      stopBusy();
+      if (!session) return deleteDialog.close();
+      deleteDialog.close();
+      showDeleteResult(!error.definite ? 'Delete outcome unknown. Preview again before retrying.' : error.message, [], true);
+    }
+  };
+  deleteDialog.querySelector('[data-delete="confirm"]').onclick = () => run(false);
+  deleteDialog.querySelector('[data-delete="collect"]').onclick = () => run(true);
+}
+// While "Delete and collect now" waits, the Cancel button reads "Continue in background": stop waiting but
+// keep the dialog open until runGc notices (within one poll), so the closing notice explains what happened.
+let deleteWait = null;
+deleteCancel.addEventListener('click', () => {
+  if (!deleteWait) return deleteDialog.close();
+  deleteWait.background = true;
+  deleteCancel.disabled = true;
+  deleteBusy.querySelector('span').textContent = 'Leaving garbage collection running…';
+});
+deleteDialog.addEventListener('cancel', event => {
+  if (!deleteCancel.disabled && !deleteWait) return;
+  event.preventDefault();
+  if (!deleteCancel.disabled) deleteCancel.click();
+});
 async function loadMaintenance(action, body) {
   const currentSession = session;
   gcFields.disabled = true;
   try {
-    const response = await api('/api/maintenance', action ? 'POST' : 'GET', action, body);
+    let state;
+    if (action) {
+      const response = await api('/api/maintenance', 'POST', action, body);
+      if (session !== currentSession || !maintenance.open) return;
+      if (response.status === 401) return showSignin(EXPIRED);
+      state = await response.json();
+      if (!response.ok) {
+        const error = Error(state.message || 'Garbage collection status unavailable.');
+        error.definite = response.status < 500;
+        throw error;
+      }
+    } else state = await maintenanceState(POLL_TIMEOUT_MS).catch(error => {
+      throw Error(error?.name === 'AbortError' ? 'The registry did not answer in time.' : error.message);
+    });
     if (session !== currentSession || !maintenance.open) return;
-    if (response.status === 401) return showSignin(EXPIRED);
-    const state = await response.json();
-    if (!response.ok) {
-      const error = Error(state.message || 'Garbage collection status unavailable.');
-      error.definite = response.status < 500;
-      throw error;
-    }
     gcEnabled.checked = state.enabled;
     gcTime.value = state.time;
     gcTimezone.value = state.timezone;
@@ -131,8 +277,8 @@ async function loadMaintenance(action, body) {
     gcStatus.textContent = [
       state.active ? 'Maintenance requested. Registry access will be interrupted.' : next,
       'Time zone: ' + state.timezone + '.',
-      state.cleanup_pending ? 'Cleanup pending.' : '',
-      last ? 'Last run ' + last.outcome + ' on ' + formatted(last.finished_at, state.timezone) + '.' : '',
+      state.cleanup_pending ? 'Some deleted data still uses disk space; the next run collects it.' : '',
+      last ? 'Last run (' + formatted(last.finished_at, state.timezone) + '): ' + (GC_OUTCOMES[last.outcome] || last.outcome) + '.' : '',
     ].filter(Boolean).join(' ');
     if (state.active) {
       gcTimer = setTimeout(watchMaintenance, 2000);
@@ -215,7 +361,8 @@ function previewBlocks(state) {
 function renderTelemetry(state) {
   telemetry = state;
   const undecided = state.level === null;
-  banner.classList.toggle('hidden', !(undecided && !state.do_not_track && session));
+  banner.classList.toggle('hidden', !(undecided && !state.do_not_track && session?.can_delete));
+  document.querySelector('#tel-choice').classList.toggle('hidden', !session?.can_delete);
   for (const body of document.querySelectorAll('[data-preview-body]')) body.replaceChildren(...previewBlocks(state));
   document.querySelector('#tel-catalog').replaceChildren(...state.catalog.map(m => {
     const row = el('tr');
@@ -224,6 +371,7 @@ function renderTelemetry(state) {
   }));
   document.querySelector('#tel-never').textContent = 'Never collected: ' + state.never_collected;
   const lines = [undecided ? 'No choice made yet. Nothing is sent.' : LEVELS[state.level] + '.'];
+  if (!session?.can_delete) lines.push('Only the publisher account can change this choice.');
   if (state.do_not_track) lines.push('DO_NOT_TRACK is set on the server, so nothing is sent whatever you choose.');
   else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved, but nothing is being sent: the data directory is not writable, or the collector client could not start.');
   telStatus.textContent = lines.join(' ');
@@ -268,14 +416,18 @@ const feedbackForm = document.querySelector('#feedback-form');
 const feedbackError = document.querySelector('#feedback-error');
 const feedbackSubmit = document.querySelector('#feedback-submit');
 const feedbackThanks = document.querySelector('#feedback-thanks');
+const feedbackIntro = document.querySelector('#feedback-intro');
 document.querySelector('#feedback-open').addEventListener('click', () => {
   feedbackForm.hidden = false;
+  feedbackIntro.hidden = false;
   feedbackThanks.hidden = true;
   feedbackError.classList.add('hidden');
   feedbackDialog.showModal();
 });
 document.querySelector('#feedback-close').addEventListener('click', () => feedbackDialog.close());
 document.querySelector('#feedback-cancel').addEventListener('click', () => feedbackDialog.close());
+document.querySelector('#feedback-ok').addEventListener('click', () => feedbackDialog.close());
+feedbackDialog.addEventListener('close', () => { feedbackForm.hidden = false; feedbackIntro.hidden = false; feedbackThanks.hidden = true; });
 feedbackForm.elements.message.addEventListener('input', event => {
   document.querySelector('#feedback-count').textContent = event.target.value.length.toLocaleString() + ' / 5,000';
 });
@@ -294,6 +446,7 @@ feedbackForm.addEventListener('submit', async event => {
     feedbackForm.reset();
     document.querySelector('#feedback-count').textContent = '0 / 5,000';
     feedbackForm.hidden = true;
+    feedbackIntro.hidden = true;
     feedbackThanks.hidden = false;
     document.querySelector('#feedback-ok').focus();
   } catch (error) {
@@ -449,9 +602,18 @@ async function load() {
   } finally { refresh.disabled=false; }
   await getHealth();
 }
+// The sign-in card is in the initial markup, visible, and only hidden once a
+// session is found: password managers scan the page at load and ignore fields
+// inside a display:none section, so a card revealed later is never autofilled.
+// firstRender keeps that initial card free of programmatic focus, which would
+// suppress the browser's autofill dropdown.
+let firstRender = true;
 function resetSigninForm() {
-  document.querySelector('#password').value = '';
   signinError.classList.add('hidden');
+  // On the first render, leave the field alone: the browser may already have
+  // autofilled the saved password, and clearing it would discard that.
+  if (firstRender) { firstRender = false; return; }
+  document.querySelector('#password').value = '';
   const username = document.querySelector('#username');
   (username.value ? document.querySelector('#password') : username).focus();
 }
@@ -462,6 +624,13 @@ function showSignin(message) {
   clearTimeout(gcTimer);
   if (maintenance.open) maintenance.close();
   if (feedbackDialog.open) feedbackDialog.close();
+  // A delete in progress may still be awaiting a fetch; make sure it cannot reopen or write to the dialog.
+  ++deleteSeq;
+  deleteWait = null;
+  if (deleteDialog.open) deleteDialog.close();
+  deleteBusy.classList.add('hidden');
+  deleteCancel.disabled = false;
+  deleteCancel.textContent = 'Cancel';
   banner.classList.add('hidden');
   document.querySelector('#feedback-open').classList.add('hidden');
   deleteResult.classList.add('hidden');

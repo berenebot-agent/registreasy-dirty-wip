@@ -5,8 +5,10 @@ services:
     container_name: registreasy
     restart: unless-stopped
     ports:
-      # One endpoint for pull and push. Bind loopback unless behind trusted HTTPS.
-      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-5000}:5000"
+      # One endpoint for pull and push. Defaults to every IPv4 interface (LAN); set
+      # BIND_ADDRESS=127.0.0.1 in .env for host-only. Do not bind IPv6 "::": Docker's
+      # proxy would hide the client address from the private-address HTTP check.
+      - "${BIND_ADDRESS:-0.0.0.0}:${PORT:-5000}:5000"
     environment:
       PUSH_USERNAME: ${PUSH_USERNAME:-push}
       PUSH_PASSWORD: ${PUSH_PASSWORD:?PUSH_PASSWORD must be set in .env}
@@ -23,5 +25,6 @@ services:
       GC_TIMEOUT_SECONDS: ${GC_TIMEOUT_SECONDS:-900}
       SESSION_IDLE_SECONDS: ${SESSION_IDLE_SECONDS:-1800}
       SESSION_MAX_SECONDS: ${SESSION_MAX_SECONDS:-43200}
+      SESSION_LIMIT: ${SESSION_LIMIT:-1000}
     volumes:
       - ./data:/data

@@ -8,6 +8,7 @@ from unittest import mock
 
 import inventory
 import quollcall
+import quollcall.client
 import quollcall.transport
 import telemetry
 
@@ -130,6 +131,28 @@ class VendoredSdkTest(unittest.TestCase):
         self.enterContext(mock.patch.object(client, "stop", wraps=client.stop))
         self.addCleanup(client.stop)
         return client
+
+    def test_automatic_delivery_logs_only_the_outcome(self):
+        client = self.client()
+        client.set_consent(2, 1)
+        rejection = quollcall.ResponseError(403, "ingestion_disabled")
+        for error, expected in (
+            (None, "INFO:quollcall:telemetry report accepted by QuollCall"),
+            (rejection, "WARNING:quollcall:telemetry delivery not confirmed: ResponseError (HTTP 403, ingestion_disabled)"),
+            (quollcall.DeliveryUncertainError("private request details"),
+             "WARNING:quollcall:telemetry delivery not confirmed: DeliveryUncertainError"),
+        ):
+            with self.subTest(error=error):
+                worker = quollcall.client._Worker()
+
+                def report(*args):
+                    worker.stop.set()
+                    if error is not None:
+                        raise error
+
+                with mock.patch.object(client, "_report", side_effect=report), self.assertLogs("quollcall") as logs:
+                    client._loop(worker)
+                self.assertEqual(logs.output, [expected])
 
     def test_stop_that_times_out_keeps_the_worker_and_start_resumes_it(self):
         # A join that expires must not orphan a worker that is still running: the

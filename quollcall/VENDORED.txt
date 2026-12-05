@@ -1,1 +1,1 @@
-Vendored from https://github.com/dellarb/QuollCall (sdk-python/src/quollcall) at d8ba72c606c611c49210f226d1dda88ea7b8dbd1. MIT. Needs cryptography.
+Vendored from https://github.com/dellarb/QuollCall (sdk-python/src/quollcall) at 8d9861c0cad7f4840c96c2217f01b0d32a888f7b. MIT. Needs cryptography.
