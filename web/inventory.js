@@ -125,7 +125,6 @@ async function runGc(wait) {
     }
   }
 }
-let deleteSeq = 0;
 async function deleteFlow(repo, tag, info) {
   deleteResult.classList.add('hidden');
   const target = tag ? repo + ':' + tag : repo;
@@ -135,20 +134,16 @@ async function deleteFlow(repo, tag, info) {
   deleteError.classList.add('hidden');
   for (const button of deleteButtons) button.disabled = true;
   document.querySelector('#delete-body').hidden = true;
-  const flow = ++deleteSeq;
   deleteDialog.showModal();
   let plan;
   try {
     plan = await callDelete({ ...(tag ? { repo, tag } : { repo }), preview: true });
   } catch (error) {
-    if (flow !== deleteSeq || !deleteDialog.open) return;
     if (!session) return deleteDialog.close();
     deleteError.textContent = error.message;
     deleteError.classList.remove('hidden');
     return;
   }
-  // A preview that returns after Cancel (or after another delete opened) must not take over the dialog.
-  if (flow !== deleteSeq || !deleteDialog.open) return;
   meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, info, plan).map(line => el('div', '', line)));
   document.querySelector('#delete-body').hidden = false;
   for (const button of deleteButtons) button.disabled = false;
@@ -558,16 +553,9 @@ async function load() {
   } finally { refresh.disabled=false; }
   await getHealth();
 }
-// The sign-in card is in the initial markup, visible, and only hidden once a
-// session is found: password managers scan the page at load and ignore fields
-// inside a display:none section, so a card revealed later is never autofilled.
-// firstRender keeps that initial card free of programmatic focus, which would
-// suppress the browser's autofill dropdown.
-let firstRender = true;
 function resetSigninForm() {
   document.querySelector('#password').value = '';
   signinError.classList.add('hidden');
-  if (firstRender) { firstRender = false; return; }
   const username = document.querySelector('#username');
   (username.value ? document.querySelector('#password') : username).focus();
 }
