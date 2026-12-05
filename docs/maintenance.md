@@ -6,6 +6,8 @@ Deletes leave the registry online. The push user can choose **Run now** in **Set
 
 Collection closes the registry listener while requests drain. If draining or waiting for a delete takes too long, the registry reopens and skips GC. An active transfer may need to be retried. If the collector fails or times out, it stops before serving resumes. Pending work remains available for the next manual or scheduled run. Check **Settings** and `docker compose logs registreasy` for the result.
 
+**Delete and collect now** keeps the delete dialog open while collection runs, for up to 20 minutes. During the wait, **Cancel** becomes **Continue in background**. Choosing it (or pressing Escape) closes the dialog but lets collection carry on. Check **Settings** for the result. If 20 minutes pass first, the dialog reports that collection is still running or the server is unreachable.
+
 When you delete a tagged OCI index or Docker manifest list, Registreasy queues its untagged child manifests for cleanup. The maintenance window rechecks tags and references before pruning those children. This covers build attestations and platform images stored under the index. Untagged manifests outside that queue, including children of indexes deleted by earlier versions, are kept available by digest.
 
 For manual CLI collection, stop the service first and keep it stopped until the command exits. Use **Settings** to process Registreasy's index cleanup queue. The standalone Distribution command retains untagged manifests.

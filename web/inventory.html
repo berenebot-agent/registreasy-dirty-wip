@@ -25,15 +25,15 @@
   </div>
 </header>
 
-<section id="signin" class="signin hidden" aria-labelledby="signin-title">
+<section id="signin" class="signin" aria-labelledby="signin-title">
   <div class="signin-card">
     <h1 id="signin-title">Sign in</h1>
     <p class="signin-lede">Sign in with the pull account to browse, or the push account to also delete images.</p>
     <form id="signin-form" method="post" action="/api/session" autocomplete="on">
       <label for="username">Username</label>
-      <input id="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <label for="password">Password</label>
-      <input id="password" type="password" autocomplete="current-password" required>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
       <div id="signin-error" class="form-error hidden" role="alert"></div>
       <button id="signin-submit" type="submit" class="primary">Sign in</button>
     </form>
@@ -87,7 +87,7 @@
   <div id="panel-privacy" role="tabpanel" aria-labelledby="tab-privacy" hidden>
     <h3>Telemetry</h3>
     <p id="tel-status" role="status">Loading…</p>
-    <div class="tel-choice" role="group" aria-label="Telemetry choice">
+    <div class="tel-choice" id="tel-choice" role="group" aria-label="Telemetry choice">
       <button type="button" class="ghost" data-consent="1">Count my install</button>
       <button type="button" class="ghost" data-consent="2">Share usage metadata</button>
       <button type="button" class="ghost" data-consent="0">Disable telemetry</button>
@@ -115,12 +115,13 @@
   <div id="feedback-thanks" role="status" hidden><p>Thanks, your feedback was sent.</p><div class="tel-choice"><button type="button" class="ghost" id="feedback-ok">OK</button></div></div>
 </dialog>
 <dialog id="delete-dialog" class="maintenance" aria-labelledby="delete-title">
-  <h2 id="delete-title">Delete?</h2>
+  <h2 id="delete-title">Delete:</h2>
   <div id="delete-meta" class="delete-meta"></div>
   <div id="delete-body" hidden>
-    <p class="tel-note">This removes the image from the registry. Disk space is reclaimed the next time garbage collection runs.</p>
-    <p class="tel-note"><strong>Delete and collect now</strong> runs garbage collection straight after. The registry will be briefly offline: pushes and pulls fail until it finishes.</p>
+    <p class="tel-note"><strong>Delete:</strong> Removes the image from the registry. Disk space is reclaimed the next time garbage collection runs.</p>
+    <p class="tel-note"><strong>Delete and collect now:</strong> Removes the image from the registry and runs garbage collection straight away. The registry will be briefly offline: pushes and pulls fail until it finishes.</p>
   </div>
+  <p class="delete-busy hidden" id="delete-busy" role="status"><i class="spinner" aria-hidden="true"></i><span></span></p>
   <p class="form-error hidden" id="delete-error" role="alert"></p>
   <div class="tel-choice">
     <button type="button" class="ghost" id="delete-cancel">Cancel</button>

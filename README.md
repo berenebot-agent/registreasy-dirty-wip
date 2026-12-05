@@ -29,7 +29,7 @@ services:
     image: ghcr.io/dellarb/registreasy:latest
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "0.0.0.0:5000:5000"   # LAN-reachable, IPv4 only (see below)
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
       PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit to allow pulls with no password
@@ -45,7 +45,7 @@ docker compose up -d
 
 ## Push and pull
 
-The quick start publishes port `5000` on every interface, so other machines on a trusted LAN or VPN can reach `<registry-host>:5000`. To keep the registry on the host only, replace `5000:5000` with `127.0.0.1:5000:5000` before `docker compose up -d`. To use a different host port, publish it as `<port>:5000`. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
+The quick start publishes port `5000` on every IPv4 interface, so other machines on a trusted LAN or VPN can reach `<registry-host>:5000`. Keep the `0.0.0.0` prefix: a bare `5000:5000` also listens on IPv6, where Docker's proxy hides the client address and internet clients would pass the private-address check. To keep the registry on the host only, use `127.0.0.1:5000:5000`. To use a different host port, publish it as `0.0.0.0:<port>:5000`. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
 
 ```bash
 docker pull alpine:3.22
@@ -82,7 +82,7 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 
 **HTTPS.** By default, plain HTTP is accepted only from private addresses (loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 and IPv6 ULA/link-local). Keep plain HTTP on a trusted LAN or VPN. For anything public, put a TLS proxy in front, bind the registry port to loopback, set `REQUIRE_HTTPS=1`, and point `TRUSTED_PROXY` at the proxy's IP so the forwarded client address and scheme are trusted. `/healthz` remains available over plain HTTP for monitors, including when `REQUIRE_HTTPS=1`.
 
-**Pull without a password.** Leave `PULL_PASSWORD` unset or empty. Anyone who reaches the port can pull every image. Writes and the web page still need a sign-in. Use it only on a LAN or VPN, or behind HTTPS with appropriate access controls.
+**Pull without a password.** Leave `PULL_PASSWORD` unset or empty. Anyone who reaches the port can pull every image. Writes and the web page still need a sign-in. Use it only on a LAN or VPN, or behind HTTPS with appropriate access controls. In this mode `GET /v2/` returns a `401` Bearer challenge that points to an anonymous token endpoint. Docker and other clients that support registry tokens pull without a login. Clients without token support treat the registry as needing credentials.
 
 **Configuration.**
 
@@ -91,6 +91,7 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 | `PUSH_PASSWORD` | required | Push user password |
 | `PULL_PASSWORD` | unset (anonymous pulls) | Pull user password; set it to require authenticated pulls |
 | `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
+| `BIND_ADDRESS` / `PORT` | `0.0.0.0` / `5000` | Host address and port published by the repository's `docker-compose.yml` (read from `.env`; the quick start sets them inline) |
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
 | `TZ` | `UTC` | Default IANA timezone for scheduled garbage collection; a timezone saved in Settings takes precedence |

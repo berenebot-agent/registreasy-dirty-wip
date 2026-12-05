@@ -85,3 +85,4 @@ a{color:#2053af}@media(prefers-color-scheme:dark){a{color:#9fc4ff}}
 .delete-meta code { display: block; font-size: 15px; font-weight: 600; margin-bottom: 4px; }
 .delete-meta div { color: #6f7e93; font-size: 14px; }
 #delete-dialog .tel-choice { margin-top: 20px; }
+.delete-busy{display:flex;align-items:center;gap:10px;margin:12px 0}.spinner{width:18px;height:18px;flex:none;border:3px solid #c7d3e3;border-top-color:#2f6fd0;border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.spinner{animation-duration:2.4s}}

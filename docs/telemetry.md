@@ -13,7 +13,7 @@ it. It is **pseudonymous installation telemetry**, not anonymous: see
 
 ## Consent
 
-Telemetry is **off until a signed-in user turns it on.** The installation is in one of four states:
+Telemetry is **off until a push-account user turns it on** (the pull account sees the settings read-only and no banner). The installation is in one of four states:
 
 | State | Behaviour |
 | --- | --- |
@@ -27,14 +27,14 @@ reads as undecided: nothing is sent until it is asked again.
 
 Who decides:
 
-- Either account — the **push account** (full control) or the **pull account** (read-only view) — sees the
-  banner and can change the choice in **Settings → Privacy & Telemetry**. Telemetry is about the
-  installation, so the read-only account may opt in as well; the decision is not a push-only action.
+- Only the **push account** (full control) can change the choice, in the banner or in **Settings →
+  Privacy & Telemetry**. The **pull account** (read-only view) sees the current state and
+  the previews, but not the banner or the consent buttons, and a consent POST from it is refused with `403`.
 - The choice needs the same protection as any other change: the browser session plus its CSRF token.
   A password authenticated by other means cannot read or change it.
 - The banner offers **Count my install**, **Share usage metadata** and **Don’t share data**. **Don’t share
   data** saves the choice to keep automatic reporting off. **View collected data** opens the Privacy &
-  Telemetry tab, where both options can be reviewed and the choice changed.
+  Telemetry tab, where both options can be reviewed and, for the push account, the choice changed.
 - The decision is stored in `/data/.registreasy-telemetry.json`, not in the database or the browser, so it
   survives restarts, browser changes and ordinary upgrades. A decline is never asked again.
 - The banner is not shown while `DO_NOT_TRACK` is set (see below). The settings tab still shows the

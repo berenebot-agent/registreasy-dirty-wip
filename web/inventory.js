@@ -90,45 +90,78 @@ function deleteSummary(tag, info, plan) {
   }
   return lines;
 }
-function watchRegistryReturn() {
-  // Collection stops the registry briefly: poll until it answers and is idle.
-  const check = async () => {
-    if (!session) return;
-    try {
-      const response = await api('/api/maintenance');
-      if (response.ok && !(await response.json()).active) return load();
-    } catch { /* registry offline; keep waiting */ }
-    setTimeout(check, 2000);
-  };
-  setTimeout(check, 2000);
+const deleteBusy = document.querySelector('#delete-busy');
+const deleteCancel = document.querySelector('#delete-cancel');
+async function maintenanceState() {
+  const response = await api('/api/maintenance');
+  if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
+  if (!response.ok) throw Error('HTTP ' + response.status);
+  return response.json();
 }
+// Server bounds: 30s drain + 30s lock + 900s collection (GC_*_SECONDS defaults), plus slack.
+const GC_WAIT_MS = 20 * 60 * 1000;
+async function runGc(wait) {
+  // Start collection, then poll (the registry is offline for a while) until this run has finished.
+  // Polls fail while nginx is down, so only the overall deadline (or the user) ends a stuck wait.
+  const before = (await maintenanceState()).last_run?.finished_at;
+  const response = await api('/api/maintenance', 'POST', 'gc-run', {});
+  if (response.status === 401) { showSignin(EXPIRED); throw Error('Session expired'); }
+  if (!response.ok) throw Error((await response.json().catch(() => ({}))).message || 'HTTP ' + response.status);
+  const deadline = Date.now() + GC_WAIT_MS;
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    if (!session) throw Error('Signed out');
+    if (wait.background) return 'background';
+    if (Date.now() > deadline) throw Error('still running or the server is unreachable; check Settings');
+    let state;
+    try { state = await maintenanceState(); } catch (error) {
+      if (!session) throw error;
+      continue; // registry offline; keep waiting
+    }
+    const last = state.last_run;
+    if (!state.active && last && last.finished_at !== before) {
+      if (last.outcome === 'completed') return;
+      throw Error('outcome was ' + last.outcome);
+    }
+  }
+}
+let deleteSeq = 0;
 async function deleteFlow(repo, tag, info) {
   deleteResult.classList.add('hidden');
   const target = tag ? repo + ':' + tag : repo;
-  document.querySelector('#delete-title').textContent = tag ? 'Delete ' + target + '?' : 'Delete all of ' + repo + '?';
+  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
   const meta = document.querySelector('#delete-meta');
   meta.replaceChildren(el('code', '', target));
   deleteError.classList.add('hidden');
   for (const button of deleteButtons) button.disabled = true;
   document.querySelector('#delete-body').hidden = true;
+  const flow = ++deleteSeq;
   deleteDialog.showModal();
   let plan;
   try {
     plan = await callDelete({ ...(tag ? { repo, tag } : { repo }), preview: true });
   } catch (error) {
+    if (flow !== deleteSeq || !deleteDialog.open) return;
     if (!session) return deleteDialog.close();
     deleteError.textContent = error.message;
     deleteError.classList.remove('hidden');
     return;
   }
+  // A preview that returns after Cancel (or after another delete opened) must not take over the dialog.
+  if (flow !== deleteSeq || !deleteDialog.open) return;
   meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, info, plan).map(line => el('div', '', line)));
   document.querySelector('#delete-body').hidden = false;
   for (const button of deleteButtons) button.disabled = false;
   const run = async collect => {
     for (const button of deleteButtons) button.disabled = true;
+    deleteCancel.disabled = true;
+    deleteError.classList.add('hidden');
+    const busy = text => { deleteBusy.querySelector('span').textContent = text; deleteBusy.classList.remove('hidden'); };
+    const stopBusy = () => { deleteBusy.classList.add('hidden'); deleteCancel.disabled = false; deleteCancel.textContent = 'Cancel'; };
+    const wait = { background: false };
     try {
+      busy('Deleting…');
       const done = await callDelete({ ...(tag ? { repo, tag } : { repo }), plan_id: plan.plan_id });
-      deleteDialog.close();
       const message = {
         confirmed: 'Deleted ' + target + '. Disk space is reclaimed at the next garbage collection.',
         partial: 'Partially deleted ' + target + '. Review the result before retrying.',
@@ -137,19 +170,31 @@ async function deleteFlow(repo, tag, info) {
       };
       let text = message[done.outcome];
       if (collect && done.outcome === 'confirmed') {
+        busy('Deleted. Running garbage collection; the registry is briefly offline…');
         try {
-          const response = await api('/api/maintenance', 'POST', 'gc-run', {});
-          if (response.status === 401) return showSignin(EXPIRED);
-          if (!response.ok) throw Error((await response.json().catch(() => ({}))).message || 'HTTP ' + response.status);
-          text = 'Deleted ' + target + '. Garbage collection started; the registry is briefly offline.';
-          watchRegistryReturn();
+          deleteCancel.textContent = 'Continue in background';
+          deleteCancel.disabled = false;
+          deleteWait = wait;
+          text = await runGc(wait) === 'background'
+            ? 'Deleted ' + target + '. Garbage collection is still running; check Settings for the result.'
+            : 'Deleted ' + target + ' and garbage collection completed.';
         } catch (error) {
-          text += ' Garbage collection could not be started: ' + error.message;
+          if (!session) return deleteDialog.close();
+          stopBusy();
+          deleteError.textContent = 'Deleted ' + target + ', but garbage collection did not complete: ' + error.message;
+          deleteError.classList.remove('hidden');
+          await load();
+          return;
+        } finally {
+          deleteWait = null;
         }
       }
+      stopBusy();
+      deleteDialog.close();
       showDeleteResult(text, done.outcomes, !done.deleted);
       await load();
     } catch (error) {
+      stopBusy();
       if (!session) return deleteDialog.close();
       deleteDialog.close();
       showDeleteResult(!error.definite ? 'Delete outcome unknown. Preview again before retrying.' : error.message, [], true);
@@ -158,7 +203,20 @@ async function deleteFlow(repo, tag, info) {
   deleteDialog.querySelector('[data-delete="confirm"]').onclick = () => run(false);
   deleteDialog.querySelector('[data-delete="collect"]').onclick = () => run(true);
 }
-document.querySelector('#delete-cancel').addEventListener('click', () => deleteDialog.close());
+// While "Delete and collect now" waits, the Cancel button reads "Continue in background": stop waiting but
+// keep the dialog open until runGc notices (within one poll), so the closing notice explains what happened.
+let deleteWait = null;
+deleteCancel.addEventListener('click', () => {
+  if (!deleteWait) return deleteDialog.close();
+  deleteWait.background = true;
+  deleteCancel.disabled = true;
+  deleteBusy.querySelector('span').textContent = 'Leaving garbage collection running…';
+});
+deleteDialog.addEventListener('cancel', event => {
+  if (!deleteCancel.disabled && !deleteWait) return;
+  event.preventDefault();
+  if (!deleteCancel.disabled) deleteCancel.click();
+});
 async function loadMaintenance(action, body) {
   const currentSession = session;
   gcFields.disabled = true;
@@ -264,7 +322,8 @@ function previewBlocks(state) {
 function renderTelemetry(state) {
   telemetry = state;
   const undecided = state.level === null;
-  banner.classList.toggle('hidden', !(undecided && !state.do_not_track && session));
+  banner.classList.toggle('hidden', !(undecided && !state.do_not_track && session?.can_delete));
+  document.querySelector('#tel-choice').classList.toggle('hidden', !session?.can_delete);
   for (const body of document.querySelectorAll('[data-preview-body]')) body.replaceChildren(...previewBlocks(state));
   document.querySelector('#tel-catalog').replaceChildren(...state.catalog.map(m => {
     const row = el('tr');
@@ -273,6 +332,7 @@ function renderTelemetry(state) {
   }));
   document.querySelector('#tel-never').textContent = 'Never collected: ' + state.never_collected;
   const lines = [undecided ? 'No choice made yet. Nothing is sent.' : LEVELS[state.level] + '.'];
+  if (!session?.can_delete) lines.push('Only the publisher account can change this choice.');
   if (state.do_not_track) lines.push('DO_NOT_TRACK is set on the server, so nothing is sent whatever you choose.');
   else if (state.level > 0 && !state.reporting) lines.push('Your choice is saved, but nothing is being sent: the data directory is not writable, or the collector client could not start.');
   telStatus.textContent = lines.join(' ');
@@ -498,9 +558,16 @@ async function load() {
   } finally { refresh.disabled=false; }
   await getHealth();
 }
+// The sign-in card is in the initial markup, visible, and only hidden once a
+// session is found: password managers scan the page at load and ignore fields
+// inside a display:none section, so a card revealed later is never autofilled.
+// firstRender keeps that initial card free of programmatic focus, which would
+// suppress the browser's autofill dropdown.
+let firstRender = true;
 function resetSigninForm() {
   document.querySelector('#password').value = '';
   signinError.classList.add('hidden');
+  if (firstRender) { firstRender = false; return; }
   const username = document.querySelector('#username');
   (username.value ? document.querySelector('#password') : username).focus();
 }

@@ -33,9 +33,10 @@ trap 'cleanup "$?"' EXIT
 export PUSH_PASSWORD="$(openssl rand -hex 24)" PULL_PASSWORD="$(openssl rand -hex 24)"
 sed -n '/^```yaml$/,/^```$/p' "$root/README.md" | sed '1d; /^```$/,$d' |
     sed -e "s|^    image: .*|    image: $image|" \
-        -e 's|"5000:5000"|"127.0.0.1::5000"|' \
+        -e 's|"0.0.0.0:5000:5000"|"127.0.0.1::5000"|' \
         -e "s|replace-with-a-long-random-push-password|$PUSH_PASSWORD|" \
         -e "s|replace-with-a-long-random-pull-password|$PULL_PASSWORD|" > "$work/source/compose.yaml"
+grep -q '"127.0.0.1::5000"' "$work/source/compose.yaml" || { echo "README quick start port line not found" >&2; exit 1; }
 cp "$work/source/compose.yaml" "$work/restore/compose.yaml"
 sed -i '/^    environment:/a\      GC_DRAIN_SECONDS: "4"\n      GC_TIMEOUT_SECONDS: "4"' "$work/source/compose.yaml"
 

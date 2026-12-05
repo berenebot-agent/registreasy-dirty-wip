@@ -908,12 +908,15 @@ class Handler(BaseHTTPRequestHandler):
             self.as_json(404, {"error": "not_found"})
 
     def telemetry_post(self, path):
-        """Consent and feedback are open to either account (no push-only check)."""
+        """Feedback is open to either account; telemetry consent is push-only."""
         principal, error = self.authenticate()
         if error:
             self.as_json(*error)
             return
         action = "telemetry-consent" if path == "/api/telemetry" else "feedback"
+        if action == "telemetry-consent" and principal["role"] != "push":
+            self.as_json(403, {"error": "forbidden", "message": "only the publisher account can change telemetry consent"})
+            return
         error = self.require_action(action, need_origin=principal["via"] == "session")
         if error:
             self.as_json(*error)
