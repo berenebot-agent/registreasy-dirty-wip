@@ -129,7 +129,10 @@
     <button type="button" class="danger" data-delete="collect" disabled>Delete and collect now</button>
   </div>
 </dialog>
-<div id="delete-result" class="notice delete-result hidden" role="status"></div>
+<div id="delete-result" class="toast hidden" role="status" aria-live="polite">
+  <div class="toast-body"></div>
+  <button id="delete-result-close" type="button" class="toast-close" aria-label="Dismiss">&times;</button>
+</div>
 <label for="filter" class="filter-label">Filter repositories or tags</label>
 <input id="filter" type="search" placeholder="Search images or versions…" autocomplete="off">
 <div id="notice" class="notice" role="status">Loading inventory…</div>

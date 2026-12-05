@@ -67,16 +67,30 @@ function showNotice(message, isError) {
   notice.classList.toggle('error', !!isError);
   notice.classList.remove('hidden');
 }
+// A successful delete is confirmed by a toast that fades after a few seconds; anything the user has to
+// act on (a partial or unknown outcome, a collected failure) stays until dismissed.
+const TOAST_MS = 6000;
+let toastTimer;
+function hideDeleteResult() {
+  clearTimeout(toastTimer);
+  deleteResult.classList.add('hidden');
+}
 function showDeleteResult(message, detail, isError) {
-  deleteResult.replaceChildren(el('strong', '', message));
+  const body = el('div', 'toast-body');
+  body.append(el('strong', '', message));
   if (detail.length) {
     const items = el('ul');
     for (const entry of detail) items.append(el('li', '', entry.status + ' · ' + entry.digest));
-    deleteResult.append(items);
+    body.append(items);
   }
+  deleteResult.replaceChildren(body, document.querySelector('#delete-result-close'));
   deleteResult.classList.toggle('error', isError);
   deleteResult.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  const sticky = isError || detail.some(entry => entry.status !== 'deleted');
+  if (!sticky) toastTimer = setTimeout(hideDeleteResult, TOAST_MS);
 }
+document.querySelector('#delete-result-close').addEventListener('click', hideDeleteResult);
 const deleteDialog = document.querySelector('#delete-dialog');
 const deleteButtons = [...deleteDialog.querySelectorAll('[data-delete]')];
 const deleteError = document.querySelector('#delete-error');
@@ -135,7 +149,7 @@ async function runGc(wait) {
 }
 let deleteSeq = 0;
 async function deleteFlow(repo, tag, info) {
-  deleteResult.classList.add('hidden');
+  hideDeleteResult();
   const target = tag ? repo + ':' + tag : repo;
   document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
   const meta = document.querySelector('#delete-meta');

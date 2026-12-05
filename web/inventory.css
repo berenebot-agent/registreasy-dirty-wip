@@ -11,6 +11,15 @@ button.danger{background:#b3263e}button.danger:hover:not(:disabled){background:#
 footer{margin-top:28px;color:#78869c;font-size:12px;display:flex;gap:18px;justify-content:space-between;line-height:1.5}footer a{white-space:nowrap;color:#2053af;text-decoration:none}
 @media(max-width:660px){.shell{padding:18px 13px 35px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.stat{padding:12px}.stat strong,.stat .time{font-size:22px}.repo-head{padding:14px}.repo-foot{padding:10px 14px}footer{flex-direction:column}.status{font-size:11px}}
 @media(prefers-color-scheme:dark){:root{background:#0d1523;color:#e1eaf5}.header{border-color:#273449}.brand small{color:#96a7bf}.status,.stat,.repo,.notice{background:#172233;border-color:#2c3b52}.stat small,.filter-label,.repo-meta,.repo-foot,footer{color:#9dacbf}input{background:#172233;border-color:#33445c}th{background:#1c293b;color:#99abc1}td,.repo-head,.repo-foot{border-color:#2b394c}td,code{color:#c0ccdd}.tag{background:#203f68;color:#a6caff}.notice.error{background:#34202b;color:#ffacb9;border-color:#774452}footer a{color:#9fc4ff}}
+/* Delete confirmation toast: fixed to the viewport, independent of the page grid. */
+.toast{position:fixed;top:18px;right:18px;z-index:20;display:flex;align-items:flex-start;gap:12px;max-width:min(460px,calc(100% - 36px));padding:14px 12px 14px 16px;border:1px solid #a9dcc2;border-left:4px solid #18a36b;border-radius:12px;background:#f0fbf5;color:#12543a;box-shadow:0 12px 34px #0d152333;text-align:left;overflow-wrap:anywhere}
+.toast-body{flex:1;min-width:0;line-height:1.5;font-size:13px}
+.toast ul{margin:6px 0 0;padding-inline-start:20px}
+button.toast-close{flex:none;background:transparent;color:inherit;border:0;padding:0 6px;font-size:20px;line-height:1;opacity:.6;border-radius:6px}
+button.toast-close:hover:not(:disabled){background:#00000012;opacity:1}
+.toast.error{border-color:#efb0bd;border-left-color:#d94d60;background:#fff4f5;color:#8f2138}
+@media(max-width:660px){.toast{top:12px;right:12px;left:12px;max-width:none}}
+@media(prefers-color-scheme:dark){.toast{background:#12301f;border-color:#2c5a41;border-left-color:#18a36b;color:#b8ecd0;box-shadow:0 12px 34px #00000080}.toast.error{background:#34202b;border-color:#774452;border-left-color:#d94d60;color:#ffacb9}}
 .hidden{display:none!important}
 .header-right{display:flex;align-items:center;gap:10px}
 button.ghost{background:transparent;color:#2053af;border:1px solid #c9d6ea;padding:9px 13px}button.ghost:hover:not(:disabled){background:#eef4fc}
@@ -47,7 +56,6 @@ button.danger{background:transparent;color:#b3263e;border:1px solid #e3b4bc}butt
 .maintenance button.secondary { background: transparent; border: 1px solid currentColor; color: inherit; }
 @media(max-width:660px){.header{flex-wrap:wrap}.header-right{flex-wrap:wrap}.maintenance{padding:20px}}
 @media(prefers-color-scheme:dark){.maintenance{background:#172233;color:#e1eaf5;border-color:#2c3b52}}
-.delete-result { text-align: left; overflow-wrap: anywhere; }
 .delete-result ul { margin-bottom: 0; padding-inline-start: 24px; }
 
 /* Telemetry consent, settings tabs, feedback */
