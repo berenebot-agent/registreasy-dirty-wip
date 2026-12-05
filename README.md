@@ -29,7 +29,7 @@ services:
     image: ghcr.io/dellarb/registreasy:latest
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "0.0.0.0:5000:5000"   # LAN-reachable
     environment:
       PUSH_PASSWORD: "replace-with-a-long-random-push-password"
       PULL_PASSWORD: "replace-with-a-long-random-pull-password"   # omit to allow pulls with no password
@@ -45,7 +45,7 @@ docker compose up -d
 
 ## Push and pull
 
-The quick start publishes port `5000` on every interface, so other machines on a trusted LAN or VPN can reach `<registry-host>:5000`. To keep the registry on the host only, replace `5000:5000` with `127.0.0.1:5000:5000` before `docker compose up -d`. To use a different host port, publish it as `<port>:5000`. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
+The quick start publishes port `5000` on every IPv4 interface, so other machines on a trusted LAN or VPN can reach `localhost:5000` from the machine itself, or the same port on the registry host from elsewhere. Keep the `0.0.0.0` prefix: a bare `5000:5000` also listens on IPv6, where Docker's proxy hides the client address and internet clients would pass the private-address check. To keep the registry on the host only, use `127.0.0.1:5000:5000`. To use a different host port, publish it as `0.0.0.0:<port>:5000`. With plain HTTP, add the endpoint to the client's Docker `insecure-registries` setting and restart Docker. Only the push account can publish.
 
 ```bash
 docker pull alpine:3.22
@@ -62,11 +62,11 @@ docker pull localhost:5000/example/alpine:demo
 
 Docker keeps one login per hostname, so a `docker login -u push` and a `docker login -u pull` overwrite each other. Pushing needs the push login; pulling needs whichever account your `PULL_PASSWORD` setting requires.
 
-Replace `localhost:5000` with your host and port. Images are stored under the repository name you choose, here `example/alpine`.
+Replace `localhost` with the registry host's address when you work from another machine. Images are stored under the repository name you choose, here `example/alpine`.
 
 ## Web Administration
 
-Open the web inventory http://[yourhost]:5000 and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
+Open the web inventory at http://localhost:5000 and sign in. The pull account provides a read-only view when configured. The push account can preview and confirm tagged-image deletes.
 
 Routine deletes leave the registry online. In **Settings**, the push user can run offline garbage collection on demand or enable a daily window. See [maintenance and recovery](docs/maintenance.md) for downtime, backups, and rollback. The registry-size card measures the on-disk total automatically when you open the inventory.
 
@@ -90,15 +90,26 @@ Telemetry is optional and off until a signed-in user opts in (banner or **Settin
 | --- | --- | --- |
 | `PUSH_PASSWORD` | required | Push user password |
 | `PULL_PASSWORD` | unset (anonymous pulls) | Pull user password; set it to require authenticated pulls |
-| `PUSH_USERNAME` / `PULL_USERNAME` | `push` / `pull` | Account names (must differ) |
+| `PUSH_USERNAME` | `push` | Push account name (must differ from `PULL_USERNAME`) |
+| `PULL_USERNAME` | `pull` | Pull account name (must differ from `PUSH_USERNAME`) |
+| `BIND_ADDRESS` | `0.0.0.0` | Compose host bind address; set `127.0.0.1` to keep the registry on loopback |
+| `PORT` | `5000` | Compose host port published for the registry's port `5000` |
 | `REQUIRE_HTTPS` | `0` | Require HTTPS except for health checks |
 | `TRUSTED_PROXY` | unset | IP address of the TLS proxy |
 | `TZ` | `UTC` | Default IANA timezone for scheduled garbage collection; a timezone saved in Settings takes precedence |
-| `GC_DRAIN_SECONDS` / `GC_TIMEOUT_SECONDS` | `30` / `900` | Seconds allowed for each drain wait and for collection, respectively |
-| `SESSION_IDLE_SECONDS` / `SESSION_MAX_SECONDS` | `1800` / `43200` | Web sign-in limits |
+| `GC_DRAIN_SECONDS` | `30` | Seconds allowed for each drain wait before garbage collection |
+| `GC_TIMEOUT_SECONDS` | `900` | Seconds allowed for a garbage collection run |
+| `SESSION_IDLE_SECONDS` | `1800` | Web session idle timeout |
+| `SESSION_MAX_SECONDS` | `43200` | Maximum web session lifetime |
+| `SESSION_LIMIT` | `1000` | Maximum signed-in sessions kept; the least recently used is dropped first |
 
 **Build from source.** `git clone https://github.com/dellarb/registreasy.git`, set `PUSH_PASSWORD` in `.env` and optionally `PULL_PASSWORD` to require authenticated pulls, then `docker compose up -d --build`.
 
 ## Contributing and license
 
-Pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities via [SECURITY.md](SECURITY.md). Licensed under the [AGPL-3.0](LICENSE); running the unmodified image has no extra obligations.
+Pull requests welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities via [SECURITY.md](SECURITY.md). Registreasy's own code is licensed under the [AGPL-3.0](LICENSE).
+
+
+## Acknowledgements
+
+Registreasy builds on [CNCF Distribution](https://github.com/distribution/distribution), [Nginx](https://nginx.org/), [Alpine Linux](https://alpinelinux.org/), Python and [QuollCall](https://github.com/dellarb/quollcall). Thanks to the maintainers and contributors who make these projects possible. See [third-party software and licences](THIRD_PARTY_NOTICES.md) for details.

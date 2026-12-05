@@ -23,7 +23,7 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
    ```bash
    export PUSH_PASSWORD=test-push PULL_PASSWORD=test-pull
    docker compose up -d --build
-   SMOKE_ENDPOINT=http://127.0.0.1:5000 bash tests/run-tests.sh smoke
+   SMOKE_ENDPOINT=http://127.0.0.1:5000 PUSH_PASSWORD=test-push PULL_PASSWORD=test-pull bash tests/run-tests.sh smoke
    docker compose down
    ```
 
@@ -40,6 +40,7 @@ Report security problems privately. See [SECURITY.md](SECURITY.md).
 | `registry.yml` | Distribution registry config |
 | `entrypoint.sh` | Container startup: checks config, writes the password files, starts the processes |
 | `tests/` | Unit tests, HTTP smoke tests and the test runner |
+| `tests/release-candidate.sh` | Release check against a candidate image: quick start, deletes, collection and recovery, cold restore, upgrade and rollback |
 
 ```bash
 bash tests/run-tests.sh                   # unit tests, no container needed

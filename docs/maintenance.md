@@ -6,7 +6,7 @@ Deletes leave the registry online. The push user can choose **Run now** in **Set
 
 Collection closes the registry listener while requests drain. If draining or waiting for a delete takes too long, the registry reopens and skips GC. An active transfer may need to be retried. If the collector fails or times out, it stops before serving resumes. Pending work remains available for the next manual or scheduled run. Check **Settings** and `docker compose logs registreasy` for the result.
 
-**Delete and collect now** keeps the delete dialog open while collection runs, for up to 20 minutes. During the wait, **Cancel** becomes **Continue in background**. Choosing it (or pressing Escape) closes the dialog but lets collection carry on. Check **Settings** for the result. If 20 minutes pass first, the dialog reports that collection is still running or the server is unreachable.
+**Delete and collect now** keeps the delete dialog open while collection runs, for up to 20 minutes (the default drain, lock and collection limits). During the wait, **Cancel** becomes **Continue in background**. Choosing it (or pressing Escape) closes the dialog but lets collection carry on. Check **Settings** for the result. If 20 minutes pass first, the dialog reports that collection is still running or the server is unreachable; raise `GC_TIMEOUT_SECONDS` only knowingly, since the dialog's wait does not grow with it.
 
 When you delete a tagged OCI index or Docker manifest list, Registreasy queues its untagged child manifests for cleanup. The maintenance window rechecks tags and references before pruning those children. This covers build attestations and platform images stored under the index. Untagged manifests outside that queue, including children of indexes deleted by earlier versions, are kept available by digest.
 
@@ -31,3 +31,7 @@ docker compose start registreasy
 Take a cold backup and keep the previous image digest. Change the Compose image to the new pinned reference, then run `docker compose pull && docker compose up -d`. Check health and pull the same known image by digest.
 
 To roll back, stop the upgraded service, keep a separate copy of its data if needed, and restore the pre-upgrade backup into an empty data directory. Start with the previous pinned image and saved configuration, then repeat the health and pull checks. Writes made after the backup are absent from that restored copy.
+
+## Logs
+
+Nginx is the only public listener and logs every request with the real client address, user, method, URI and status. The Distribution registry sits behind it on loopback, so its own access log could only ever report `127.0.0.1`; that duplicate log is disabled in `registry.yml`. Set `log.accesslog.disabled: false` there, rebuild, and restart if you need the registry's view of a request while debugging, for example to see a response nginx recorded but the registry did not serve.

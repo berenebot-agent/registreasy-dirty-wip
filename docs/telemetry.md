@@ -157,6 +157,8 @@ Counting semantics:
 - Error categories count events, not requests: `tags_unavailable` counts repositories whose tag list
   could not be read, and `storage_unwritable` counts health checks that found `/data` unwritable. Only
   non-zero error counters are sent, and error series use counter-delta rules in the collector.
+- A report carries at most **50 metrics and 50 errors**; a larger report is rejected whole by the
+  collector, so a very large or long-running registry can lose individual reports rather than a field.
 
 ### Never collected
 

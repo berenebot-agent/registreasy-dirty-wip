@@ -125,6 +125,7 @@ async function runGc(wait) {
     }
   }
 }
+let deleteSeq = 0;
 async function deleteFlow(repo, tag, info) {
   deleteResult.classList.add('hidden');
   const target = tag ? repo + ':' + tag : repo;
@@ -134,16 +135,20 @@ async function deleteFlow(repo, tag, info) {
   deleteError.classList.add('hidden');
   for (const button of deleteButtons) button.disabled = true;
   document.querySelector('#delete-body').hidden = true;
+  const flow = ++deleteSeq;
   deleteDialog.showModal();
   let plan;
   try {
     plan = await callDelete({ ...(tag ? { repo, tag } : { repo }), preview: true });
   } catch (error) {
+    if (flow !== deleteSeq || !deleteDialog.open) return;
     if (!session) return deleteDialog.close();
     deleteError.textContent = error.message;
     deleteError.classList.remove('hidden');
     return;
   }
+  // A preview that returns after Cancel (or after another delete opened) must not take over the dialog.
+  if (flow !== deleteSeq || !deleteDialog.open) return;
   meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, info, plan).map(line => el('div', '', line)));
   document.querySelector('#delete-body').hidden = false;
   for (const button of deleteButtons) button.disabled = false;
