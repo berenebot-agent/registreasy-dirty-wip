@@ -196,8 +196,9 @@ class VendoredSdkTest(unittest.TestCase):
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
+        listener.settimeout(10)
         self.addCleanup(listener.close)
-        received = threading.Event()
+        received, release = threading.Event(), threading.Event()
 
         def serve():
             try:
@@ -224,9 +225,16 @@ class VendoredSdkTest(unittest.TestCase):
                         return
                     body += data
                 received.set()
-                time.sleep(2)  # hold the response back, then hang up
+                release.wait(10)  # withhold headers until the client deadline is checked
 
-        threading.Thread(target=serve, daemon=True).start()
+        collector = threading.Thread(target=serve, daemon=True)
+        collector.start()
+        def stop_collector():
+            release.set()
+            collector.join(10)
+            self.assertFalse(collector.is_alive(), "the collector did not stop")
+
+        self.addCleanup(stop_collector)
         client = self.client(origin="http://127.0.0.1:%d" % listener.getsockname()[1])
         began = time.monotonic()
         with self.assertRaises(quollcall.DeliveryUncertainError):

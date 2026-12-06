@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import sys
+from pathlib import Path
 
 # Import through the package so the module object is the one the tests import
 # (`support.records`); tests/support/__init__.py keeps both names identical.
@@ -31,6 +32,8 @@ def main():
     parser.add_argument("--list", action="store_true", help="print every test id and exit")
     parser.add_argument("--run-listed", metavar="FILE",
                         help="run exactly the ids in FILE, one per line (the ids --list printed)")
+    parser.add_argument("--shard-logs", type=Path, metavar="DIRECTORY",
+                        help="execute the plan in isolated workers and keep each worker log")
     args = parser.parse_args()
     if args.list:
         return records.list_tests()
@@ -56,6 +59,12 @@ def main():
         return 1
     faulthandler.enable()
     faulthandler.register(signal.SIGTERM, chain=True)
+    if args.shard_logs is not None and tests is not None:
+        from support import workers
+        try:
+            return workers.run(tests, args.shard_logs, args.failfast)
+        except ValueError as error:
+            parser.error(str(error))
     return records.run_suite(stream=sys.stderr, failfast=args.failfast, tests=tests)
 
 

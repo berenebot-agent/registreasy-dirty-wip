@@ -3,6 +3,8 @@
 # folder afterwards instead of running the suite again.
 #
 #   bash tests/run-tests.sh                       # unit tests (no container)
+#   bash tests/run-tests.sh --local-smoke        # unit + isolated Docker smoke
+#   bash tests/run-tests.sh --smoke-only         # HTTP checks only (also with --local-smoke)
 #   bash tests/run-tests.sh smoke                 # unit tests + HTTP checks in tests/smoke.sh
 #   bash tests/run-tests.sh 'test_auth'           # substring filter on test ids
 #   bash tests/run-tests.sh 'tests/test_auth.py::SessionStoreTest.test_delete'   # exact id
@@ -23,6 +25,7 @@
 #   meta.txt tests.txt history.tsv
 # tests/.test-runs/latest is a symlink to the newest run.
 set -Eeuo pipefail
+umask 077
 shopt -s inherit_errexit 2>/dev/null || true
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -30,8 +33,12 @@ ROOT="$PWD"
 LOGS_GITIGNORE=tests/.test-runs
 LOGS="$ROOT/$LOGS_GITIGNORE"
 RUN_TIMEOUT="${TEST_TIMEOUT:-600}"
+PYTHON="${TEST_PYTHON:-python3}"
+LOCAL_SMOKE=0
+RUN_COMMAND="bash tests/run-tests.sh$(for a in "$@"; do printf ' %q' "$a"; done)"
 FILTER=""            # substring or substring:substring on test ids
 SMOKE=0              # include tests/smoke.sh
+SMOKE_ONLY=0
 EXACT=0
 SHOW_LAST=0
 SHOW_FULL=""
@@ -40,7 +47,7 @@ KEEP=10
 FAILFAST="${TEST_FAILFAST:-0}"
 SMOKE_ENDPOINT="${SMOKE_ENDPOINT:-http://127.0.0.1:5000}"
 
-usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -49,7 +56,9 @@ while [[ $# -gt 0 ]]; do
         --full) SHOW_FULL="${2:?--full needs a test id, see tests.txt}"; shift 2 ;;
         --prune) PRUNE=1; shift ;;
         --keep) KEEP="${2:?--keep needs a number}"; shift 2 ;;
+        --local-smoke) LOCAL_SMOKE=1; SMOKE=1; shift ;;
         --smoke) SMOKE=1; shift ;;
+        --smoke-only) SMOKE_ONLY=1; SMOKE=1; shift ;;
         --failfast) FAILFAST=1; shift ;;
         --timeout) RUN_TIMEOUT="${2:?--timeout needs seconds}"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -97,6 +106,7 @@ if ! git check-ignore -q "$LOGS_GITIGNORE/" 2>/dev/null; then
 fi
 
 if [[ "$PRUNE" == 1 ]]; then
+    [[ "$KEEP" =~ ^[0-9]+$ ]] || { echo "run-tests.sh: --keep must be a nonnegative integer" >&2; exit 2; }
     # Real run folders only: the latest symlink also ends in "/" and must not be
     # counted or removed. Newest last, so the newest survive.
     mapfile -t runs < <(find "$LOGS" -maxdepth 1 -mindepth 1 -type d ! -name latest -printf '%f\n' | sort)
@@ -114,12 +124,10 @@ fi
 # Milliseconds keep the sort order stable when two runs start in the same second.
 # FIXTURE_TAG is only set by tests/harness/verify-runner.sh, which starts many
 # runs inside the same second.
-STAMP="$(date -u +%Y%m%dT%H%M%S.%3NZ)"${FIXTURE_TAG:-}
+STAMP="$(date -u +%Y%m%dT%H%M%S.%3NZ)"${FIXTURE_TAG:--$$-$RANDOM}
 RUN="$LOGS/$STAMP"
 RUN_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-RUN_COMMAND="bash tests/run-tests.sh$(for a in "$@"; do printf ' %q' "$a"; done)"
 mkdir -p "$RUN/detail" "$RUN/tmp"
-ln -sfn "$RUN" "$LOGS/latest"
 : >"$RUN/records.txt"
 : >"$RUN/failures.txt"
 : >"$RUN/failures.tsv"
@@ -132,15 +140,25 @@ ln -s raw.txt "$RUN/raw.log"
 UNIT_IDS="$RUN/tmp/unit-ids.txt"
 
 cleanup_children() {
-    local pid
-    for pid in $(jobs -p); do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
+    local pid file
+    for file in "$RUN/tmp/unit.pid" "$RUN/tmp/smoke.pid"; do
+        if [[ -s "$file" ]]; then
+            read -r pid <"$file"
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        fi
+    done
+    wait || true
 }
 trap cleanup_children EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 T0="${EPOCHREALTIME:-$(date +%s.%N)}"; T0="${T0/,/.}"
+phase() { printf '%s\t%s\n' "$EPOCHREALTIME" "$1" >>"$RUN/phases.tsv"; }
 elapsed_s() { awk -v t="${EPOCHREALTIME/,/.}" -v a="$T0" 'BEGIN { printf "%.1f", t - a }'; }
 
-git_sha="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+phase setup_start
+git_sha="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 git_top="$(git rev-parse --show-toplevel 2>/dev/null || echo "")"
 git_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
 git_dirty="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
@@ -150,48 +168,70 @@ mem="$(awk '/MemTotal/ { printf "%.0f MB", $2 / 1024 }' /proc/meminfo 2>/dev/nul
 os_name="$(uname -srm)"
 
 # ------------------------------------------------------- test inventory ----
-# Plan: which tests exist. A filter matching nothing is an error, not a pass.
-mapfile -t all_ids < <(python3 tests/support/record_runner.py --list 2>>"$RAW" | sort)
-if (( ${#all_ids[@]} == 0 )); then
-    echo "run-tests.sh: no unit tests discovered under tests/" >&2
-    exit 1
-fi
-
-matches_filter() {  # matches_filter <id>
-    if [[ "$EXACT" == 1 || "$FILTER" == *::* ]]; then
-        [[ "$1" == "$FILTER" ]]
-    else
-        [[ "$FILTER" == smoke || "$1" == *"$FILTER"* ]]
-    fi
-}
-
+phase discovery_start
 selected=()
-for id in "${all_ids[@]}"; do
-    matches_filter "$id" && selected+=("$id")
-done
-plan_smoke=0
-if [[ "$SMOKE" == 1 ]]; then plan_smoke=1; fi
-if (( ${#selected[@]} == 0 && plan_smoke == 0 )); then
-    echo "run-tests.sh: no test matches '$FILTER' (see tests/run-tests.sh --help)" >&2
-    exit 1
+plan_smoke="$SMOKE"
+if [[ "$SMOKE_ONLY" == 0 ]]; then
+    mapfile -t all_ids < <(timeout --kill-after=10 "$RUN_TIMEOUT" "$PYTHON" tests/support/record_runner.py --list 2>>"$RAW" | sort)
+    if (( ${#all_ids[@]} == 0 )); then
+        printf 'run-tests.sh: no unit tests discovered (see %s)\n' "$RAW" >&2
+        exit 1
+    fi
+    for id in "${all_ids[@]}"; do
+        if [[ "$EXACT" == 1 || "$FILTER" == *::* ]]; then
+            [[ "$id" == "$FILTER" ]] || continue
+        else
+            [[ "$FILTER" == smoke || "$id" == *"$FILTER"* ]] || continue
+        fi
+        selected+=("$id")
+    done
+    if (( ${#selected[@]} == 0 && plan_smoke == 0 )); then
+        echo "run-tests.sh: no test matches '$FILTER' (see tests/run-tests.sh --help)" >&2
+        exit 1
+    fi
+    for id in "${selected[@]}"; do printf 'unit\t%s\n' "$id" >>"$RUN/tmp/expected.tsv"; done
+    printf '%s\n' "${selected[@]}" >"$UNIT_IDS"
 fi
-for id in "${selected[@]}"; do printf 'unit\t%s\n' "$id" >>"$RUN/tmp/expected.tsv"; done
-# The unit run takes this exact list, so a run costs one discovery, not two.
-printf '%s\n' "${selected[@]}" >"$RUN/tmp/unit-ids.txt"
 (( plan_smoke == 1 )) && printf 'smoke\ttests/smoke.sh\n' >>"$RUN/tmp/expected.tsv"
+phase discovery_end
+
+# A private scratch directory keeps tempfiles from separate runs apart.
+if [[ "${TEST_SCRATCH_DIR:-auto}" == auto ]]; then
+    scratch="$(mktemp -d /dev/shm/registreasy-tests.XXXXXXXX 2>/dev/null ||
+        mktemp -d "${TMPDIR:-/tmp}/registreasy-tests.XXXXXXXX")"
+else
+    scratch="$(mktemp -d "$TEST_SCRATCH_DIR/registreasy-tests.XXXXXXXX")"
+fi
+export TMPDIR="$scratch"
+trap 'cleanup_children; rm -rf -- "$scratch"' EXIT
 
 # ------------------------------------------------------------ execution ----
 # The execution step is isolated so tests/harness/verify-runner.sh can replace
 # it while testing the reporting layer offline. Keep it a plain call that
 # returns: bash 5.2 treats "exec" inside a function whose caller redirects
 # output as an exit of the whole script.
+execute_bounded() {
+    local lane="$1"
+    shift
+    timeout --kill-after=10 "$RUN_TIMEOUT" "$@" &
+    local pid=$! status=0
+    printf '%s\n' "$pid" >"$RUN/tmp/$lane.pid"
+    wait "$pid" || status=$?
+    unlink "$RUN/tmp/$lane.pid"
+    return "$status"
+}
+
 execute_unit() {
-    local args=(--run-listed "$UNIT_IDS")
+    local args=(--run-listed "$UNIT_IDS" --shard-logs "$RUN")
     [[ "$FAILFAST" == 1 ]] && args+=(--failfast)
-    timeout --kill-after=10 "$RUN_TIMEOUT" python3 tests/support/record_runner.py "${args[@]}"
+    PYTHONUNBUFFERED=1 execute_bounded unit "$PYTHON" tests/support/record_runner.py "${args[@]}"
 }
 execute_smoke() {
-    timeout --kill-after=10 "$RUN_TIMEOUT" bash tests/smoke.sh "$SMOKE_ENDPOINT"
+    if [[ "$LOCAL_SMOKE" == 1 ]]; then
+        execute_bounded smoke bash tests/support/local-smoke.sh "$RUN"
+    else
+        execute_bounded smoke bash tests/smoke.sh "$SMOKE_ENDPOINT"
+    fi
 }
 
 # The harness overrides these two names; nothing else in the runner changes.
@@ -199,67 +239,65 @@ test_execute_unit() { execute_unit; }
 test_execute_smoke() { execute_smoke; }
 
 run_unit() {
-    echo "### unit: ${FILTER:+filter '$FILTER' }timeout ${RUN_TIMEOUT}s (stderr below)" >>"$RAW"
-    # stdout stays quiet: the raw log and records get everything, the summary
-    # is printed once at the end.
-    test_execute_unit >"$RUN/unit.out" 2>&1
-    local status=$?
-    cat "$RUN/unit.out" >>"$RAW"
-    cat "$RUN/unit.out" >>"$RUN/records.txt"
+    phase unit_start
+    local status=0
+    test_execute_unit >"$RUN/unit.out" 2>&1 || status=$?
+    phase unit_end
     return "$status"
 }
 
 run_smoke() {
-    echo "### smoke: bash tests/smoke.sh $SMOKE_ENDPOINT (timeout ${RUN_TIMEOUT}s)" >>"$RAW"
-    test_execute_smoke >"$RUN/smoke.out" 2>&1
-    local status=$?
-    cat "$RUN/smoke.out" >>"$RAW"
-    printf '### smoke:\n' >>"$RUN/records.txt"
-    cat "$RUN/smoke.out" >>"$RUN/records.txt"
+    phase smoke_lane_start
+    local status=0
+    test_execute_smoke >"$RUN/smoke.out" 2>&1 || status=$?
+    phase smoke_lane_end
     return "$status"
 }
 
 smoke_requested="$plan_smoke"
-set +e
-if (( ${#selected[@]} > 0 )); then
-    run_unit; unit_status=$?
-else
-    unit_status=0
-fi
+unit_status=0
 smoke_status=0
-set -e
-
-# A killed runner (timeout, crash, signal) leaves a bracket open and never gets
-# to print SUMMARY; name that bracket before the analyser looks at it.
-if ! grep -q '^SUMMARY ' "$RUN/records.txt" && grep -q '^BEGIN ' "$RUN/records.txt"; then
-    # An empty owner means the run was killed between a test's TEST record and
-    # the next BEGIN, so the analyser keeps the unfinished bracket itself.
-    bracket_owner="$(awk '/^BEGIN /{owner=$2} /^TEST /{owner=""} END{print owner}' "$RUN/records.txt")"
-    bracket_owner="${bracket_owner:-tests/support/record_runner.py}"
-    case "$unit_status" in
-        124|137) why="the suite was killed after ${RUN_TIMEOUT}s (TEST_TIMEOUT / --timeout)" ;;
-        *)      why="the runner exited with status $unit_status before finishing" ;;
-    esac
-    # Owned by the open bracket (the analyser attributes a NOTE from an unknown
-    # owner to that bracket), so the test that was running when it stopped is the
-    # one reported as unfinished.
-    printf 'NOTE %s tests/run-tests.sh:1: %s\n' "$bracket_owner" "$why" >>"$RUN/records.txt"
+if (( plan_smoke == 1 )) && [[ "${TEST_PARALLEL_LANES:-1}" == 1 && "$FAILFAST" != 1 ]]; then
+    run_smoke &
+    smoke_pid=$!
 fi
-if (( plan_smoke == 1 )); then
+if (( ${#selected[@]} > 0 )); then
+    run_unit || unit_status=$?
+    echo "### unit: ${FILTER:+filter '$FILTER' }timeout ${RUN_TIMEOUT}s" >>"$RAW"
+    cat "$RUN/unit.out" >>"$RAW"
+    cat "$RUN/unit.out" >>"$RUN/records.txt"
+    for shard in "$RUN"/unit-shard-*.log; do
+        [[ -f "$shard" ]] || continue
+        printf '### %s\n' "${shard##*/}" | tee -a "$RAW" >>"$RUN/records.txt"
+        cat "$shard" | tee -a "$RAW" >>"$RUN/records.txt"
+    done
+fi
+if [[ -n "${smoke_pid:-}" ]]; then
+    wait "$smoke_pid" || smoke_status=$?
+elif (( plan_smoke == 1 )); then
     run_smoke || smoke_status=$?
 fi
+if (( plan_smoke == 1 )); then
+    printf '### smoke: timeout %ss\n' "$RUN_TIMEOUT" | tee -a "$RAW" >>"$RUN/records.txt"
+    cat "$RUN/smoke.out" | tee -a "$RAW" >>"$RUN/records.txt"
+fi
+
+# Keep the protocol and the complete engine output as separate views.
+awk '/^(### |BEGIN |[.sFEx]*TEST |CHECK |ASSERT |NOTE |SUMMARY )/' "$RUN/records.txt" >"$RUN/tmp/protocol.txt"
+mv "$RUN/tmp/protocol.txt" "$RUN/records.txt"
 
 # ------------------------------------------------------------- analysis ----
 # Exactly one parser. It reads only the records above (BEGIN/TEST/CHECK/ASSERT/
 # NOTE/SUMMARY) plus the raw log for stack frames; it never reads the framework's
 # or curl's own PASS/FAIL text. Per-test files are slices of raw.txt cut between
 # BEGIN and TEST, so the log shows exactly what that test printed.
+phase report_start
 RUN_ELAPSED="$(elapsed_s)"
-export RUN_ELAPSED RUN_STARTED RUN_COMMAND FILTER
+export T0 RUN_ELAPSED RUN_STARTED RUN_COMMAND FILTER
 # The analyst exits non-zero when the run failed; that is a result, not a bug.
 set +e
-python3 - "$RUN" "$git_sha" "$git_branch" "$git_dirty" "$git_subject" \
-    "$cores" "$mem" "$os_name" "$(python3 --version 2>&1)" \
+"$PYTHON" - "$RUN" "$git_sha" "$git_branch" "$git_dirty" "$git_subject" \
+    "$cores" "$mem" "$os_name" "$("$PYTHON" --version 2>&1)" \
     "$unit_status" "$smoke_status" "$RUN_TIMEOUT" "$smoke_requested" "$git_top" <<'PY' | tee "$RUN/summary.txt"
 import os
 import re
@@ -497,6 +535,17 @@ if smoke_requested == "1" and not counted_smoke:
 # runs after the unit section and ends at the end of the log).
 smoke_line = next((i for i, line in enumerate(raw) if line.startswith("### smoke:")), None)
 unit_line = next((i for i, line in enumerate(raw) if line.startswith("### unit:")), 0)
+smoke_spans = {}
+if smoke_line is not None:
+    start = smoke_line
+    last = None
+    for index in range(smoke_line, len(raw)):
+        check = CHECK.match(raw[index])
+        if check:
+            last = smoke_spans[check.group(1)] = [start, index + 1]
+            start = index + 1
+    if last is not None:
+        last[1] = len(raw)
 
 for uid in order:
     entry = tests[uid]
@@ -508,7 +557,11 @@ for uid in order:
     else:
         entry["log"] = os.path.join("detail", "smoke",
                                     re.sub(r"[^A-Za-z0-9._-]+", "_", uid).strip("_")[:80] + ".log")
-        lines = raw[smoke_line:] if smoke_line is not None else raw[unit_line:]
+        if uid in smoke_spans:
+            start, end = smoke_spans[uid]
+            lines = raw[start:end]
+        else:
+            lines = raw[smoke_line:] if smoke_line is not None else raw[unit_line:]
     path = os.path.join(run_dir, entry["log"])
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -529,7 +582,7 @@ failed = sum(1 for e in bad if e["status"] == "FAIL")
 errored = sum(1 for e in bad if e["status"] in ("ERROR", "CRASH"))
 # A run that did not finish (timeout, crash) proves less than a full one, even
 # when every test it reached passed: never report that as PASS.
-truncated = bool(pending_reason)
+truncated = bool(pending_reason) or any(entry["status"] == "ERROR" for entry in bad)
 ok = not bad and not mismatch and not summary_mismatches and not duplicate_ids and unit_status == "0" and smoke_status == "0" and not truncated
 
 with open(os.path.join(run_dir, "failures.txt"), "w") as fh, \
@@ -564,7 +617,7 @@ out = [f"registreasy tests — run {run_id}"]
 out.append("  suites   " + (", ".join(suites) or "none") + (f"   (filter: {flt})" if flt else ""))
 out.append(f"  result   {'PASS' if ok else 'FAIL'}   {passed} passed, {failed} failed, "
            f"{errored} error/crash, {len(order)} tests   {elapsed:.1f}s")
-out.append(f"  git      {sha} on {branch}" +
+out.append(f"  git      {sha[:7]} on {branch}" +
            (f"   {dirty} uncommitted file(s)" if dirty not in ("0", "") else "   clean"))
 if unit_status not in ("0",) or smoke_status not in ("0",):
     out.append(f"  exit     unit={unit_status} smoke={smoke_status}"
@@ -581,7 +634,7 @@ for declared, observed in summary_mismatches:
 if duplicate_ids:
     out.append(f"  COUNT MISMATCH — duplicate results for {', '.join(sorted(duplicate_ids))}; all counts unreliable")
 if truncated:
-    out.append("  unfinished  " + pending_reason + " — the run stopped early and proves less than a full run")
+    out.append("  unfinished  " + (pending_reason or "a worker stopped during a test"))
 if bad:
     out.append(f"  failures ({min(8, len(bad))} of {len(bad)}, full list in failures.txt):")
     for entry in bad[:8]:
@@ -607,8 +660,20 @@ with open(os.path.join(run_dir, "meta.txt"), "w") as fh:
             ("smoke_exit", smoke_status),
             ("tests", f"{len(order)} ({passed} passed, {failed} failed, {errored} error/crash)"),
             ("count_mismatch", "yes" if mismatch or summary_mismatches or duplicate_ids else "no")]
+    worker_file = os.path.join(run_dir, "workers.txt")
+    if os.path.exists(worker_file):
+        with open(worker_file) as worker_meta:
+            meta.extend(line.rstrip().split(": ", 1) for line in worker_meta)
     for key, value in meta:
         fh.write(f"{key}: {value}\n")
+
+phase_file = os.path.join(run_dir, "phases.tsv")
+with open(phase_file) as phases:
+    stamps = [line.strip().split("\t", 1) for line in phases]
+with open(phase_file, "w") as phases:
+    phases.write("elapsed_s\tphase\n")
+    for stamp, name in sorted(stamps):
+        phases.write(f"{float(stamp.replace(',', '.')) - float(os.environ['T0']):.6f}\t{name}\n")
 
 with open(os.path.join(run_dir, "history.tsv"), "w") as fh:
     fh.write("# run\tutc\tgit_sha\tbranch\tdirty\ttest\tstatus\tms\n")
@@ -624,12 +689,26 @@ set -e
 rm -rf "$RUN/tmp"   # after the analyst has used the plan file in it
 
 # The run folder keeps its own rows (written by the analyser). The shared ledger
-# at the top of tests/.test-runs is that append-only history: this run's rows are
-# appended to it, and runs pruned from disk are folded in once by --prune.
-LEDGER="$LOGS/history.tsv"
-if [[ ! -f "$LEDGER" ]]; then
-    echo '# run	utc	git_sha	branch	dirty	test	status	ms' >"$LEDGER"
-fi
-grep -v '^#' "$RUN/history.tsv" >>"$LEDGER" 2>/dev/null || true
+# stays append-only when individual runs are pruned. Publish latest atomically.
+"$PYTHON" - "$LOGS" "$RUN" <<'PY'
+import fcntl
+from pathlib import Path
+import sys
+
+logs, run = map(Path, sys.argv[1:])
+with (logs / "history.tsv").open("a+") as ledger:
+    fcntl.flock(ledger, fcntl.LOCK_EX)
+    if ledger.tell() == 0:
+        ledger.write("# run\tutc\tgit_sha\tbranch\tdirty\ttest\tstatus\tms\n")
+    with (run / "history.tsv").open() as rows:
+        next(rows)
+        ledger.writelines(rows)
+    latest = logs / "latest"
+    if not latest.is_symlink() or not latest.exists() or latest.resolve().name < run.name:
+        link = run / ".latest"
+        link.symlink_to(run, target_is_directory=True)
+        link.replace(latest)
+    ledger.flush()
+PY
 
 exit "$analysis_status"
