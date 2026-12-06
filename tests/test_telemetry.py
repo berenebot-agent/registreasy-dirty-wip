@@ -89,6 +89,13 @@ class TelemetryTest(unittest.TestCase):
         self.assertNotIn("repo", str(data).lower().replace("repositories_total", ""))
         self.assertFalse(list(self.data.iterdir()))  # preview creates no identity
 
+    def test_reported_version_comes_from_the_build_arg_and_is_safe(self):
+        for value, expected in (("1.2.3", "1.2.3"), ("0.1.0-beta.3", "0.1.0-beta.3"), ("", "dev"),
+                                ("1.2.3 bad", "dev"), ("x" * 65, "dev")):
+            with self.subTest(value=value):
+                with mock.patch.dict(telemetry.os.environ, {"REGISTREASY_VERSION": value}):
+                    self.assertEqual(telemetry.version(), expected)
+
     def test_feedback_validation_errors_and_rate_limit(self):
         for body in ({"message": ""}, {"message": "x" * 5001}, {"message": "hi", "type": "nope"}, {"message": "hi", "reply_email": "bad"}):
             with self.assertRaises(ValueError):
