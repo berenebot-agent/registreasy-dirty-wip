@@ -77,7 +77,7 @@ source = open(path).read()
 
 stub = (
     "test_execute_unit() {  # harness stub: the real execution step is replaced\n"
-    f"    cat {raw!r}\n"
+    f'    sed "s|/repo/|$PWD/|g" {raw!r}\n'
     "    return 0\n"
     "}\n"
     "test_execute_smoke() {\n"
@@ -136,7 +136,7 @@ latest() { echo "$CASE_DIR/tests/.test-runs/latest"; }
 assert_layout() {  # assert_layout <name>
     local name="$1" run file
     run="$(latest)"
-    for file in summary.txt failures.txt failures.tsv raw.txt records.txt meta.txt tests.txt history.tsv; do
+    for file in summary.txt failures.txt failures.tsv raw.txt raw.log records.txt meta.txt tests.txt history.tsv; do
         check "$name: $file written" test -f "$run/$file"
     done
     check "$name: one log per test in detail/" test -d "$run/detail"
