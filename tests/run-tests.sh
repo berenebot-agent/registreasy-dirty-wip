@@ -6,6 +6,7 @@
 #   bash tests/run-tests.sh smoke                 # unit tests + HTTP checks in tests/smoke.sh
 #   bash tests/run-tests.sh 'test_auth'           # substring filter on test ids
 #   bash tests/run-tests.sh 'tests/test_auth.py::SessionStoreTest.test_delete'   # exact id
+#   bash tests/run-tests.sh --exact <test-id>     # exact id without substring matching
 #   bash tests/run-tests.sh --last                # reprint the newest run's summary
 #   bash tests/run-tests.sh --full <test>         # one test's log from the newest run
 #   bash tests/run-tests.sh --prune --keep 5      # keep the 5 newest runs
@@ -31,6 +32,7 @@ LOGS="$ROOT/$LOGS_GITIGNORE"
 RUN_TIMEOUT="${TEST_TIMEOUT:-600}"
 FILTER=""            # substring or substring:substring on test ids
 SMOKE=0              # include tests/smoke.sh
+EXACT=0
 SHOW_LAST=0
 SHOW_FULL=""
 PRUNE=0
@@ -42,6 +44,7 @@ usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --exact) FILTER="${2:?--exact needs a test id}"; EXACT=1; shift 2 ;;
         --last) SHOW_LAST=1; shift ;;
         --full) SHOW_FULL="${2:?--full needs a test id, see tests.txt}"; shift 2 ;;
         --prune) PRUNE=1; shift ;;
@@ -75,9 +78,10 @@ fi
 if [[ -n "$SHOW_FULL" ]]; then
     run="$(newest_run)" || { echo "run-tests.sh: no runs yet" >&2; exit 1; }
     file="$(awk -F'\t' -v want="$SHOW_FULL" '
-        $2 == want { print $3; found = 1; exit }
-        index($2, want) && !partial { print $3; partial = 1 }
-    ' "$run/tests.txt" | head -1)"
+        $2 == want { exact = $3; exit }
+        index($2, want) && !partial { partial = $3 }
+        END { print exact ? exact : partial }
+    ' "$run/tests.txt")"
     if [[ -z "$file" || ! -f "$run/$file" ]]; then
         echo "run-tests.sh: no test matching '$SHOW_FULL' in $(basename "$run"); see $run/tests.txt" >&2
         exit 1
@@ -124,6 +128,7 @@ ln -sfn "$RUN" "$LOGS/latest"
 : >"$RUN/summary.txt"
 RAW="$RUN/raw.txt"
 : >"$RAW"
+ln -s raw.txt "$RUN/raw.log"
 UNIT_IDS="$RUN/tmp/unit-ids.txt"
 
 cleanup_children() {
@@ -146,18 +151,17 @@ os_name="$(uname -srm)"
 
 # ------------------------------------------------------- test inventory ----
 # Plan: which tests exist. A filter matching nothing is an error, not a pass.
-mapfile -t all_ids < <(python3 tests/support/record_runner.py --list 2>/dev/null | sort)
+mapfile -t all_ids < <(python3 tests/support/record_runner.py --list 2>>"$RAW" | sort)
 if (( ${#all_ids[@]} == 0 )); then
     echo "run-tests.sh: no unit tests discovered under tests/" >&2
     exit 1
 fi
 
 matches_filter() {  # matches_filter <id>
-    [[ -z "$FILTER" || "$FILTER" == smoke ]] && return 0
-    if [[ "$FILTER" == *::* ]]; then
+    if [[ "$EXACT" == 1 || "$FILTER" == *::* ]]; then
         [[ "$1" == "$FILTER" ]]
     else
-        [[ "$1" == *"$FILTER"* ]]
+        [[ "$FILTER" == smoke || "$1" == *"$FILTER"* ]]
     fi
 }
 
@@ -166,7 +170,7 @@ for id in "${all_ids[@]}"; do
     matches_filter "$id" && selected+=("$id")
 done
 plan_smoke=0
-if [[ "$SMOKE" == 1 || "$FILTER" == smoke ]]; then plan_smoke=1; fi
+if [[ "$SMOKE" == 1 ]]; then plan_smoke=1; fi
 if (( ${#selected[@]} == 0 && plan_smoke == 0 )); then
     echo "run-tests.sh: no test matches '$FILTER' (see tests/run-tests.sh --help)" >&2
     exit 1
@@ -198,20 +202,19 @@ run_unit() {
     echo "### unit: ${FILTER:+filter '$FILTER' }timeout ${RUN_TIMEOUT}s (stderr below)" >>"$RAW"
     # stdout stays quiet: the raw log and records get everything, the summary
     # is printed once at the end.
-    test_execute_unit >"$RUN/unit.out" 2>"$RUN/unit.err"
+    test_execute_unit >"$RUN/unit.out" 2>&1
     local status=$?
     cat "$RUN/unit.out" >>"$RAW"
-    cat "$RUN/unit.err" >>"$RAW"
     cat "$RUN/unit.out" >>"$RUN/records.txt"
     return "$status"
 }
 
 run_smoke() {
     echo "### smoke: bash tests/smoke.sh $SMOKE_ENDPOINT (timeout ${RUN_TIMEOUT}s)" >>"$RAW"
-    test_execute_smoke >"$RUN/smoke.out" 2>"$RUN/smoke.err"
+    test_execute_smoke >"$RUN/smoke.out" 2>&1
     local status=$?
     cat "$RUN/smoke.out" >>"$RAW"
-    cat "$RUN/smoke.err" >>"$RAW"
+    printf '### smoke:\n' >>"$RUN/records.txt"
     cat "$RUN/smoke.out" >>"$RUN/records.txt"
     return "$status"
 }
@@ -224,9 +227,6 @@ else
     unit_status=0
 fi
 smoke_status=0
-if (( plan_smoke == 1 )); then
-    run_smoke; smoke_status=$?
-fi
 set -e
 
 # A killed runner (timeout, crash, signal) leaves a bracket open and never gets
@@ -244,6 +244,9 @@ if ! grep -q '^SUMMARY ' "$RUN/records.txt" && grep -q '^BEGIN ' "$RUN/records.t
     # owner to that bracket), so the test that was running when it stopped is the
     # one reported as unfinished.
     printf 'NOTE %s tests/run-tests.sh:1: %s\n' "$bracket_owner" "$why" >>"$RUN/records.txt"
+fi
+if (( plan_smoke == 1 )); then
+    run_smoke || smoke_status=$?
 fi
 
 # ------------------------------------------------------------- analysis ----
@@ -285,7 +288,7 @@ CHECK = re.compile(r"^CHECK (\S.*?) (PASS|FAIL)(?: (\d+))?(?: (\S+?):(\d+): (.*)
 ASSERT = re.compile(r"^ASSERT (\S+?):(\d+): (.*)$")
 NOTE = re.compile(r"^NOTE (\S+) (.*)$")
 SUMMARY = re.compile(r"^SUMMARY (\d+) (\d+) (\d+)$")
-FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+), in ')
+FRAME = re.compile(r'^\s*File "([^"]+)", line (\d+),? in (.*)')
 LOAD_FAIL = re.compile(r"(^_FailedTest|Failed to import test module)")
 
 
@@ -298,6 +301,10 @@ def rel(path):
 
 tests = {}
 order = []
+counted = [0, 0, 0]
+summary_mismatches = []
+completed_ids = set()
+duplicate_ids = set()
 engine = {}          # id -> output lines between its BEGIN and its record
 open_bracket = None
 
@@ -316,17 +323,30 @@ bracket_span = {}
 current = None
 for index, line in enumerate(raw):
     m = BEGIN.match(line)
+    if line.startswith("### ") or m:
+        if current:
+            bracket_span[current][1] = index
+        current = m.group(1) if m else None
     if m:
-        current = m.group(1)
         bracket_span.setdefault(current, [index, len(raw)])
         continue
     m = TEST.match(line)
-    if m and current:
+    if m and current == m.group(2):
         bracket_span[current][1] = index + 1
         current = None
 
 OPEN = (BEGIN, TEST, CHECK, ASSERT, NOTE, SUMMARY)
 for line in records:
+    if line.startswith("### "):
+        open_bracket = None
+        counted = [0, 0, 0]
+    m = SUMMARY.match(line)
+    if m:
+        declared = list(map(int, m.groups()))
+        if declared != counted:
+            summary_mismatches.append((declared, counted))
+        counted = [0, 0, 0]
+        continue
     if not any(pattern.match(line) for pattern in OPEN):
         continue
     m = BEGIN.match(line)
@@ -337,6 +357,10 @@ for line in records:
     m = TEST.match(line)
     if m:
         status, uid, ms, _ = m.groups()
+        if uid in completed_ids:
+            duplicate_ids.add(uid)
+        completed_ids.add(uid)
+        counted[{"PASS": 0, "FAIL": 1, "ERROR": 2, "CRASH": 2}[status]] += 1
         entry = get(uid)
         entry["status"] = status
         entry["ms"] = int(ms) if ms else 0
@@ -345,6 +369,10 @@ for line in records:
     m = CHECK.match(line)
     if m:
         name, status, ms, where, lineno, detail = m.groups()
+        if name in completed_ids:
+            duplicate_ids.add(name)
+        completed_ids.add(name)
+        counted[0 if status == "PASS" else 1] += 1
         entry = get(name.strip())
         entry["status"] = status
         entry["ms"] = int(ms or 0)
@@ -382,19 +410,17 @@ for uid in order:
 
 
 def engine_frame(uid):
-    """Last engine frame whose file is the test's own; else the last frame."""
+    """Use only frames whose file matches the active test."""
     own = uid.split("::")[0]
-    frames = []
-    # engine lines are appended by the loop below; a bracket with no TEST record
-    # keeps everything the engine printed between BEGIN and the next record.
-    for line in engine.get(uid, []):
+    lines = engine.get(uid, [])
+    # Faulthandler prints the innermost frame first, tracebacks print it last.
+    if not any("most recent call first" in line for line in lines):
+        lines = reversed(lines)
+    for line in lines:
         m = FRAME.match(line)
-        if m:
-            frames.append((rel(m.group(1)), int(m.group(2))))
-    for frame in reversed(frames):
-        if frame[0] == own or own in frame[0]:
-            return frame
-    return frames[-1] if frames else None
+        if m and rel(m.group(1)) == own:
+            return own, int(m.group(2))
+    return None
 
 
 def has_source_line(entry):
@@ -452,9 +478,13 @@ if os.path.exists(exp_path):
         parts = line.rstrip("\n").split("\t")
         if len(parts) == 2:
             planned.append(parts[1])
-counted_units = [uid for uid in order if "::" in uid]
-counted_smoke = [uid for uid in order if "::" not in uid]
-planned_units = [p for p in planned if "::" in p]
+def unit_id(uid):
+    return "::" in uid or uid.endswith(".py")
+
+
+counted_units = [uid for uid in order if unit_id(uid)]
+counted_smoke = [uid for uid in order if not unit_id(uid)]
+planned_units = [p for p in planned if unit_id(p)]
 mismatch = None
 if sorted(planned_units) != sorted(counted_units):
     mismatch = {"planned": len(planned_units), "counted": len(counted_units),
@@ -470,8 +500,9 @@ unit_line = next((i for i, line in enumerate(raw) if line.startswith("### unit:"
 
 for uid in order:
     entry = tests[uid]
-    if "::" in uid:
-        suite, name = uid.split("::", 1)
+    if unit_id(uid):
+        suite, _, name = uid.partition("::")
+        name = name or "load"
         entry["log"] = os.path.join("detail", suite.removesuffix(".py").replace("/", "_"), name + ".log")
         lines = raw[bracket_span[uid][0]:bracket_span[uid][1]] if uid in bracket_span else []
     else:
@@ -499,7 +530,7 @@ errored = sum(1 for e in bad if e["status"] in ("ERROR", "CRASH"))
 # A run that did not finish (timeout, crash) proves less than a full one, even
 # when every test it reached passed: never report that as PASS.
 truncated = bool(pending_reason)
-ok = not bad and not mismatch and unit_status == "0" and smoke_status == "0" and not truncated
+ok = not bad and not mismatch and not summary_mismatches and not duplicate_ids and unit_status == "0" and smoke_status == "0" and not truncated
 
 with open(os.path.join(run_dir, "failures.txt"), "w") as fh, \
         open(os.path.join(run_dir, "failures.tsv"), "w") as tsv:
@@ -545,6 +576,10 @@ if mismatch:
         out.append(f"    missing records: {', '.join(mismatch['missing'])}")
     if mismatch["extra"]:
         out.append(f"    unexpected records: {', '.join(mismatch['extra'])}")
+for declared, observed in summary_mismatches:
+    out.append(f"  COUNT MISMATCH — SUMMARY {declared}, shell counted {observed}; all counts unreliable")
+if duplicate_ids:
+    out.append(f"  COUNT MISMATCH — duplicate results for {', '.join(sorted(duplicate_ids))}; all counts unreliable")
 if truncated:
     out.append("  unfinished  " + pending_reason + " — the run stopped early and proves less than a full run")
 if bad:
@@ -571,7 +606,7 @@ with open(os.path.join(run_dir, "meta.txt"), "w") as fh:
             ("cores", cores), ("memory", mem), ("unit_exit", unit_status),
             ("smoke_exit", smoke_status),
             ("tests", f"{len(order)} ({passed} passed, {failed} failed, {errored} error/crash)"),
-            ("count_mismatch", "yes" if mismatch else "no")]
+            ("count_mismatch", "yes" if mismatch or summary_mismatches or duplicate_ids else "no")]
     for key, value in meta:
         fh.write(f"{key}: {value}\n")
 

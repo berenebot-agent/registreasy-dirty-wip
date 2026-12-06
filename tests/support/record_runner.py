@@ -10,8 +10,10 @@ Pass/fail is decided here and printed as TEST records; run-tests.sh only formats
 them. The framework's own output stays in the raw log for humans.
 """
 import argparse
+import faulthandler
 import os
 import re
+import signal
 import sys
 
 # Import through the package so the module object is the one the tests import
@@ -52,6 +54,8 @@ def main():
     if tests is not None and tests.countTestCases() == 0:
         print(f"record_runner: no test matches {args.exact or args.filter!r}", file=sys.stderr)
         return 1
+    faulthandler.enable()
+    faulthandler.register(signal.SIGTERM, chain=True)
     return records.run_suite(stream=sys.stderr, failfast=args.failfast, tests=tests)
 
 

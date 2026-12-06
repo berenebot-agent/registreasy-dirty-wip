@@ -47,7 +47,7 @@ bash tests/run-tests.sh                   # unit tests, no container needed
 bash tests/run-tests.sh SessionStoreTest  # only tests whose id contains this text
 ```
 
-Against a registry with anonymous pulls, leave `PULL_PASSWORD` unset for the smoke tests. The runner writes full results to `tests/.test-runs/latest/`; use `--last` to reprint the summary and `--full <test>` for one test's log. If you change the runner itself, run `bash tests/harness/verify-runner.sh` first (see `tests/harness/README.md`). CI runs the unit tests, builds the image, and tests protected and anonymous pulls along with push and delete permissions.
+Against a registry with anonymous pulls, leave `PULL_PASSWORD` unset for the smoke tests. The runner writes full results to `tests/.test-runs/latest/`. Read `failures.txt` first, then the named detail log or `raw.log` for complete output. Do not rerun a test just to see more detail. Use `--last` to reprint the summary, `--full <test>` for the newest run’s test log, and `--exact <test-id>` for a single test. If you change the runner itself, run `bash tests/harness/verify-runner.sh` first (see `tests/harness/README.md`). CI runs the unit tests, builds the image, and tests protected and anonymous pulls along with push and delete permissions.
 
 ## Guidelines
 
