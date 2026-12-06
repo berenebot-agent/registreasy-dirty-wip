@@ -50,7 +50,7 @@ def current_test():
 
 
 def _emit(line):
-    sys.stdout.write(line + "\n")
+    sys.stdout.write("\n" + line + "\n")
     sys.stdout.flush()
 
 
