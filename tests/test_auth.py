@@ -141,6 +141,58 @@ class HelpersTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class RegistryWriteTokenTest(unittest.TestCase):
+    """The /registry/token write token: `expiry.signature`, HMAC over the expiry.
+
+    Validating it is what stands between a pull-only client and write access,
+    so expiry, tampering and malformed headers are pinned here.
+    """
+
+    FUTURE = "9999999999"
+    PAST = "1000000000"
+
+    def header(self, expiry):
+        return f"Bearer {expiry}.{inventory.sign_registry_expiry(expiry)}"
+
+    def test_sign_is_deterministic_hex(self):
+        sig = inventory.sign_registry_expiry(self.FUTURE)
+        self.assertEqual(sig, inventory.sign_registry_expiry(self.FUTURE))
+        self.assertEqual(len(sig), 64)
+        self.assertTrue(all(c in "0123456789abcdef" for c in sig))
+        self.assertNotEqual(sig, inventory.sign_registry_expiry(self.PAST))
+
+    def test_valid_future_token_passes(self):
+        self.assertTrue(inventory.valid_registry_write_token(self.header(self.FUTURE)))
+
+    def test_expired_token_fails_even_with_valid_signature(self):
+        self.assertFalse(inventory.valid_registry_write_token(self.header(self.PAST)))
+
+    def test_tampered_signature_fails(self):
+        sig = inventory.sign_registry_expiry(self.FUTURE)
+        flipped = sig[:-1] + ("0" if sig[-1] != "0" else "1")
+        self.assertFalse(inventory.valid_registry_write_token(f"Bearer {self.FUTURE}.{flipped}"))
+
+    def test_signature_for_another_expiry_fails(self):
+        other = inventory.sign_registry_expiry(self.PAST)
+        self.assertFalse(inventory.valid_registry_write_token(f"Bearer {self.FUTURE}.{other}"))
+
+    def test_malformed_headers_fail(self):
+        sig = inventory.sign_registry_expiry(self.FUTURE)
+        for header in (
+            None,
+            "",
+            "Bearer garbage",
+            f"{self.FUTURE}.{sig}",
+            f"Bearer {self.FUTURE}",
+            f"Bearer {self.FUTURE}.short",
+            f"Bearer {self.FUTURE}.{'z' * 64}",
+            f"Bearer notanumber.{sig}",
+            f"Bearer {self.FUTURE}.{sig}extra",
+            f"Basic {self.FUTURE}.{sig}",
+        ):
+            self.assertFalse(inventory.valid_registry_write_token(header), repr(header))
+
+
 class HandlerTest(unittest.TestCase):
     """Runs the real handler in-process with a fake password check."""
 
