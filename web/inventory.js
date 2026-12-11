@@ -15,6 +15,10 @@ const gcStatus = document.querySelector('#gc-status');
 const deleteResult = document.querySelector('#delete-result');
 let gcTimer;
 let inventory = null;
+// Bulk-delete selection, per repository: repo name -> Set of row keys (see rowKey).
+// Kept outside the DOM so it survives re-renders while the filter is typed;
+// pruned against each loaded inventory and cleared on sign-out.
+const selectionByRepo = new Map();
 // The server holds the session; the browser only has an HttpOnly cookie this
 // script cannot read. The password is sent once, to sign in, and never stored.
 let session = null; // { username, role } from /api/session
@@ -96,9 +100,9 @@ const deleteButtons = [...deleteDialog.querySelectorAll('[data-delete]')];
 const deleteError = document.querySelector('#delete-error');
 // Only what the preview itself guarantees is shown here: the digests and tags the server will act on.
 // Dates from the rendered inventory would be as old as the last load, so they are left in the table.
-function deleteSummary(tag, plan) {
+function deleteSummary(selection, plan) {
   const lines = [];
-  if (tag) {
+  if (selection?.tag) {
     lines.push('Removes ' + plan.digests.join(', '));
   } else {
     lines.push(plan.tags.length + (plan.tags.length === 1 ? ' tag: ' : ' tags: ') + plan.tags.join(', '));
@@ -159,10 +163,14 @@ async function runGc(wait) {
   }
 }
 let deleteSeq = 0;
-async function deleteFlow(repo, tag) {
+async function deleteFlow(repo, selection) {
   hideDeleteResult();
+  const tag = selection?.tag || null;
+  const tags = selection?.tags ? [...selection.tags] : null;
+  const selector = tag ? { tag } : tags ? { tags } : {};
   const target = tag ? repo + ':' + tag : repo;
-  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : 'Delete all tags in:';
+  const label = tag ? target : tags ? tags.length + (tags.length === 1 ? ' selected tag' : ' selected tags') + ' in ' + repo : repo;
+  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : tags ? 'Delete selected tags in:' : 'Delete all tags in:';
   const meta = document.querySelector('#delete-meta');
   meta.replaceChildren(el('code', '', target));
   deleteError.classList.add('hidden');
@@ -172,7 +180,7 @@ async function deleteFlow(repo, tag) {
   deleteDialog.showModal();
   let plan;
   try {
-    plan = await callDelete({ ...(tag ? { repo, tag } : { repo }), preview: true });
+    plan = await callDelete({ repo, ...selector, preview: true });
   } catch (error) {
     if (flow !== deleteSeq || !deleteDialog.open) return;
     if (!session) return deleteDialog.close();
@@ -182,7 +190,7 @@ async function deleteFlow(repo, tag) {
   }
   // A preview that returns after Cancel (or after another delete opened) must not take over the dialog.
   if (flow !== deleteSeq || !deleteDialog.open) return;
-  meta.replaceChildren(el('code', '', target), ...deleteSummary(tag, plan).map(line => el('div', '', line)));
+  meta.replaceChildren(el('code', '', target), ...deleteSummary(selector, plan).map(line => el('div', '', line)));
   document.querySelector('#delete-body').hidden = false;
   for (const button of deleteButtons) button.disabled = false;
   const run = async collect => {
@@ -194,12 +202,12 @@ async function deleteFlow(repo, tag) {
     const wait = { background: false };
     try {
       busy('Deleting…');
-      const done = await callDelete({ ...(tag ? { repo, tag } : { repo }), plan_id: plan.plan_id });
+      const done = await callDelete({ repo, ...selector, plan_id: plan.plan_id });
       const message = {
-        confirmed: 'Deleted ' + target + '. Disk space is reclaimed at the next garbage collection.',
-        partial: 'Partially deleted ' + target + '. Review the result before retrying.',
-        unknown: 'Delete outcome unknown for ' + target + '. Preview again before retrying.',
-        refused: 'The registry refused the delete for ' + target + '.',
+        confirmed: 'Deleted ' + label + '. Disk space is reclaimed at the next garbage collection.',
+        partial: 'Partially deleted ' + label + '. Review the result before retrying.',
+        unknown: 'Delete outcome unknown for ' + label + '. Preview again before retrying.',
+        refused: 'The registry refused the delete for ' + label + '.',
       };
       let text = message[done.outcome];
       if (collect && done.outcome === 'confirmed') {
@@ -209,12 +217,12 @@ async function deleteFlow(repo, tag) {
           deleteCancel.disabled = false;
           deleteWait = wait;
           text = await runGc(wait) === 'background'
-            ? 'Deleted ' + target + '. Garbage collection continues in the background; its result will appear in Settings.'
-            : 'Deleted ' + target + ' and garbage collection completed.';
+            ? 'Deleted ' + label + '. Garbage collection continues in the background; its result will appear in Settings.'
+            : 'Deleted ' + label + ' and garbage collection completed.';
         } catch (error) {
           if (!session) return deleteDialog.close();
           stopBusy();
-          deleteError.textContent = 'Deleted ' + target + ', but garbage collection did not complete: ' + error.message;
+          deleteError.textContent = 'Deleted ' + label + ', but garbage collection did not complete: ' + error.message;
           deleteError.classList.remove('hidden');
           await load();
           return;
@@ -487,6 +495,34 @@ function imageGroups(tags) {
   }
   return groups;
 }
+function rowKey(group) {
+  return group[0].digest || group.map(item => item.tag).sort().join('\n');
+}
+function selectionFor(repoName) {
+  let selection = selectionByRepo.get(repoName);
+  if (!selection) selectionByRepo.set(repoName, selection = new Set());
+  return selection;
+}
+function selectedTagsFor(repoName) {
+  const selection = selectionByRepo.get(repoName);
+  const repo = inventory?.repositories.find(item => item.name === repoName);
+  if (!selection?.size || !repo) return [];
+  const tags = [];
+  for (const group of imageGroups(repo.tags)) {
+    if (selection.has(rowKey(group))) tags.push(...group.map(item => item.tag));
+  }
+  return tags.sort();
+}
+function pruneSelections() {
+  if (!inventory) return;
+  for (const [repoName, selection] of selectionByRepo) {
+    const repo = inventory.repositories.find(item => item.name === repoName);
+    if (!repo) { selectionByRepo.delete(repoName); continue; }
+    const valid = new Set(imageGroups(repo.tags).map(rowKey));
+    for (const key of selection) if (!valid.has(key)) selection.delete(key);
+    if (!selection.size) selectionByRepo.delete(repoName);
+  }
+}
 function sizeLabel(bytes) {
   if (!Number.isSafeInteger(bytes) || bytes < 0) return 'Unavailable';
   if (bytes < 1024) return bytes + ' B';
@@ -511,6 +547,31 @@ function render() {
     const head = el('div','repo-head');
     const actions = el('div','repo-actions');
     actions.append(el('div','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
+    const selection = canDelete ? selectionFor(repo.name) : null;
+    const rowChecks = [];
+    let bulkButton = null;
+    let selectAll = null;
+    const syncSelection = () => {
+      const visibleKeys = groups.map(rowKey);
+      const visibleSelected = selection ? visibleKeys.filter(key => selection.has(key)).length : 0;
+      if (selectAll) {
+        selectAll.checked = visibleKeys.length > 0 && visibleSelected === visibleKeys.length;
+        selectAll.indeterminate = visibleSelected > 0 && visibleSelected < visibleKeys.length;
+      }
+      if (bulkButton) {
+        const count = selectedTagsFor(repo.name).length;
+        bulkButton.textContent = count ? 'Delete selected (' + count + ')' : 'Delete selected';
+        bulkButton.disabled = !count;
+      }
+    };
+    if (canDelete && tags.length) {
+      bulkButton = button('Delete selected', 'danger', () => {
+        const chosen = selectedTagsFor(repo.name);
+        if (chosen.length) deleteFlow(repo.name, { tags: chosen });
+      });
+      bulkButton.disabled = true;
+      actions.append(bulkButton);
+    }
     if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null)));
     head.append(el('div','repo-title',repo.name), actions);
     card.append(head);
@@ -519,13 +580,43 @@ function render() {
       const table = el('table');
       const thead = el('thead');
       const titles = el('tr');
-      for (const title of ['Tag','Version','Tag updated¹','Image built²','Size³','Platforms','Digest']) titles.append(el('th','',title));
+      if (canDelete) {
+        const selectHead = el('th','select-col');
+        selectAll = el('input','select-all');
+        selectAll.type = 'checkbox';
+        selectAll.setAttribute('aria-label', 'Select all visible tags in ' + repo.name);
+        selectAll.addEventListener('change', () => {
+          for (const { key, check } of rowChecks) {
+            if (selectAll.checked) selection.add(key); else selection.delete(key);
+            check.checked = selectAll.checked;
+          }
+          syncSelection();
+        });
+        selectHead.append(selectAll, el('span','select-all-label','Select all'));
+        titles.append(selectHead);
+      }
+      for (const [title, className] of [['Tag','col-tag'],['Version','col-version'],['Tag updated¹','col-updated'],['Image built²','col-built'],['Size³','col-size'],['Platforms','col-platforms'],['Digest','col-digest']]) titles.append(el('th',className,title));
       if (canDelete) titles.append(el('th','actions',''));
       thead.append(titles); table.append(thead);
       const tbody = el('tbody');
       for (const group of groups) {
         const tag = group[0];
         const row = el('tr');
+        const key = rowKey(group);
+        if (canDelete) {
+          const cell = el('td','select-col');
+          const check = el('input','row-check');
+          check.type = 'checkbox';
+          check.checked = selection.has(key);
+          check.setAttribute('aria-label', 'Select ' + group.map(item => item.tag).join(', ') + ' for deletion');
+          check.addEventListener('change', () => {
+            if (check.checked) selection.add(key); else selection.delete(key);
+            syncSelection();
+          });
+          cell.append(check);
+          row.append(cell);
+          rowChecks.push({ key, check });
+        }
         const tagCell = el('td');
         const versionCell = el('td');
         for (const item of group) {
@@ -540,18 +631,19 @@ function render() {
         const size = el('td', tag.size_bytes == null ? 'missing' : '', sizeLabel(tag.size_bytes));
         if (tag.platform) size.append(el('small', 'platform', 'For ' + tag.platform));
         row.append(size);
-        row.append(el('td', tag.platforms?.length ? '' : 'missing', tag.platforms?.join(', ') || 'Unavailable'));
+        row.append(el('td', tag.platforms?.length ? 'platforms-cell' : 'platforms-cell missing', tag.platforms?.join(', ') || 'Unavailable'));
         const digestCell = el('td');
         const digest = el('code','',tag.digest ? tag.digest.slice(0,23) + '…' : 'Unavailable');
         if (tag.digest) digest.title = tag.digest;
         digestCell.append(digest); row.append(digestCell);
         if (canDelete) {
           const cell = el('td','actions');
-          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, tag.tag)));
+          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, { tag: tag.tag })));
           row.append(cell);
         }
         tbody.append(row);
       }
+      syncSelection();
       table.append(tbody);wrapper.append(table);card.append(wrapper);
     } else card.append(el('div','no-tags', repo.error ? 'Tags could not be read' : 'No tags found'));
     const foot=el('div','repo-foot');
@@ -576,6 +668,7 @@ function applyInventory() {
   document.querySelector('#repo-count').textContent=inventory.repository_count;
   document.querySelector('#tag-count').textContent=inventory.tag_count;
   document.querySelector('#last-checked').textContent=formatted(inventory.generated_at);
+  pruneSelections();
   render();
 }
 async function load() {
@@ -626,6 +719,7 @@ function showSignin(message) {
   if (feedbackDialog.open) feedbackDialog.close();
   // A delete in progress may still be awaiting a fetch; make sure it cannot reopen or write to the dialog.
   ++deleteSeq;
+  selectionByRepo.clear();
   deleteWait = null;
   if (deleteDialog.open) deleteDialog.close();
   deleteBusy.classList.add('hidden');
