@@ -573,7 +573,8 @@ function icon(path) {
 function tagButton(repo, tag) {
   const reference = location.host + '/' + repo + ':' + tag;
   const label = 'Copy pull command for ' + reference;
-  const control = button(tag, /^rev-[a-f0-9]{7,}/i.test(tag) ? 'tag-sha' : 'tag', async () => {
+  const displayTag = tag.replace(/^(rev-[a-f0-9]{7})[a-f0-9]{9,}(?=$|[-_.])/i, '$1…');
+  const control = button('', /^rev-[a-f0-9]{7,}/i.test(tag) ? 'tag-sha' : 'tag', async () => {
     const command = 'docker pull ' + reference;
     try {
       await navigator.clipboard.writeText(command);
@@ -586,7 +587,7 @@ function tagButton(repo, tag) {
   });
   control.title = label;
   control.setAttribute('aria-label', label);
-  control.append(icon('M9 9h11v12H9z M15 6V3H4v12h2'));
+  control.append(el('span', '', displayTag), icon('M9 9h11v12H9z M15 6V3H4v12h2'));
   return control;
 }
 const noticeCopy = el('div', 'sr-only');
@@ -700,7 +701,9 @@ function render() {
           rowChecks.push({ key, check });
         }
         const tagCell = el('td','tags');
-        for (const item of group) tagCell.append(tagButton(repo.name, item.tag));
+        const tagList = el('div', 'tag-list');
+        for (const item of group) tagList.append(tagButton(repo.name, item.tag));
+        tagCell.append(tagList);
         row.append(tagCell);
         for (const [label, value] of [['Tag updated¹', tag.tag_updated_at], ['Image built²', tag.built_at]]) {
           const date = new Date(value);

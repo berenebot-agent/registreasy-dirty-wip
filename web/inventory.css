@@ -124,10 +124,12 @@ td { font-size: 13px }
 .repo tbody tr:hover { background: var(--subtle) }
 .repo tbody tr:has(:checked) { background: var(--tint) }
 code, .tag-sha, .tag { font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace }
-.tag, .tag-sha { display: inline-block; vertical-align: middle; padding: 4px 8px; max-width: 100%; margin: 2px 4px 2px 0; background: var(--tint); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; border-radius: 5px }
+.tag-list { display: flex; gap: 4px; overflow-x: auto; padding: 4px; scrollbar-width: thin }
+.tag, .tag-sha { display: flex; align-items: center; min-width: min(100%, 78px); max-width: 100%; padding: 4px 8px; background: var(--tint); color: var(--accent); font-weight: 600; border-radius: 5px }
+.tag-list span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .tag-sha { color: var(--muted); background: var(--subtle); font-weight: 500 }
 .tags button:hover { background: var(--accent); color: var(--surface) }
-.tags svg { width: 13px; height: 13px; vertical-align: -2px; margin-left: 6px }
+.tags svg { width: 13px; height: 13px; margin-left: 6px }
 .tags .copied { color: var(--surface); background: var(--accent) }
 .copied path { d: path("M4 12l5 5L20 6") }
 code, .missing, .platform, .platforms-cell { color: var(--muted) }
