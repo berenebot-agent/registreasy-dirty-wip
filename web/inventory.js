@@ -531,6 +531,62 @@ function sizeLabel(bytes) {
   do { bytes /= 1024; unit++; } while (bytes >= 1024 && unit < units.length - 1);
   return bytes.toFixed(1) + ' ' + units[unit];
 }
+const imageDate = new Intl.DateTimeFormat(undefined, { year:'numeric', month:'short', day:'numeric' });
+const imageTime = new Intl.DateTimeFormat(undefined, { hour:'2-digit', minute:'2-digit' });
+const folded = new Set();
+const fold = document.querySelector('#fold');
+function syncFold() {
+  fold.disabled = !list.children.length;
+  fold.textContent = list.querySelector('[aria-expanded="true"]') ? 'Collapse all' : 'Expand all';
+}
+fold.addEventListener('click', () => {
+  const collapse = !!list.querySelector('[aria-expanded="true"]');
+  for (const card of list.children) {
+    if (collapse) folded.add(card.dataset.name);
+    else folded.delete(card.dataset.name);
+  }
+  render();
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== '/' || event.ctrlKey || event.altKey || event.metaKey ||
+      app.classList.contains('hidden') || document.querySelector('dialog[open]') || event.target === filter) return;
+  event.preventDefault();
+  filter.focus();
+  filter.select();
+});
+
+function icon(path) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const shape = document.createElementNS(svg.namespaceURI, 'path');
+  shape.setAttribute('d', path);
+  svg.append(shape);
+  return svg;
+}
+function tagButton(repo, tag) {
+  const reference = location.host + '/' + repo + ':' + tag;
+  const label = 'Copy pull command for ' + reference;
+  const control = button(tag, /^rev-[a-f0-9]{7,}/i.test(tag) ? 'tag-sha' : 'tag', async () => {
+    const command = 'docker pull ' + reference;
+    try {
+      await navigator.clipboard.writeText(command);
+      noticeCopy.textContent = 'Copied ' + command;
+      control.classList.add('copied');
+      setTimeout(() => control.classList.remove('copied'), 1400);
+    } catch {
+      window.prompt('Copy the pull command', command);
+    }
+  });
+  control.title = label;
+  control.setAttribute('aria-label', label);
+  control.append(icon('M9 9h11v12H9z M15 6V3H4v12h2'));
+  return control;
+}
+const noticeCopy = el('div', 'sr-only');
+noticeCopy.setAttribute('role', 'status');
+app.append(noticeCopy);
+
 function render() {
   list.replaceChildren();
   if (!inventory) return;
@@ -544,9 +600,25 @@ function render() {
     const tags = groups.flat();
     shown++;
     const card = el('article', 'repo');
+    card.dataset.name = repo.name;
     const head = el('div','repo-head');
     const actions = el('div','repo-actions');
-    actions.append(el('div','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
+    const toggle = button('', 'repo-toggle', () => {
+      if (folded.has(repo.name)) folded.delete(repo.name);
+      else folded.add(repo.name);
+      syncCard();
+      syncFold();
+    });
+    function syncCard() {
+      const collapsed = folded.has(repo.name);
+      toggle.setAttribute('aria-expanded', String(!collapsed));
+      card.lastElementChild.hidden = collapsed;
+    }
+    toggle.append(icon('M6 9l6 6 6-6'), icon('M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 4.25l9 5'),
+      el('span','repo-title',repo.name), el('span','repo-meta',tags.length + (tags.length === 1 ? ' tag':' tags')));
+    const lastTagged = 'Last tagged ' + formatted(repo.updated_at);
+    toggle.title = lastTagged;
+    actions.append(el('span','last-tagged', lastTagged));
     const selection = canDelete ? selectionFor(repo.name) : null;
     const rowChecks = [];
     let bulkButton = null;
@@ -561,7 +633,7 @@ function render() {
       if (bulkButton) {
         const count = selectedTagsFor(repo.name).length;
         bulkButton.textContent = count ? 'Delete selected (' + count + ')' : 'Delete selected';
-        bulkButton.disabled = !count;
+        bulkButton.hidden = !count;
       }
     };
     if (canDelete && tags.length) {
@@ -569,11 +641,11 @@ function render() {
         const chosen = selectedTagsFor(repo.name);
         if (chosen.length) deleteFlow(repo.name, { tags: chosen });
       });
-      bulkButton.disabled = true;
+
       actions.append(bulkButton);
     }
     if (canDelete && repo.tags.length) actions.append(button('Delete all', 'danger', () => deleteFlow(repo.name, null)));
-    head.append(el('div','repo-title',repo.name), actions);
+    head.append(toggle, actions);
     card.append(head);
     if (tags.length) {
       const wrapper = el('div','table-wrap');
@@ -592,10 +664,12 @@ function render() {
           }
           syncSelection();
         });
-        selectHead.append(selectAll, el('span','select-all-label','Select all'));
+        const selectLabel = el('label');
+        selectLabel.append(selectAll, el('span','select-all-label','Select all'));
+        selectHead.append(selectLabel);
         titles.append(selectHead);
       }
-      for (const [title, className] of [['Tag','col-tag'],['Version','col-version'],['Tag updated¹','col-updated'],['Image built²','col-built'],['Size³','col-size'],['Platforms','col-platforms'],['Digest','col-digest']]) titles.append(el('th',className,title));
+      for (const [title, className] of [['Tags & versions','col-tag'],['Tag updated¹','col-updated'],['Image built²','col-built'],['Size³','col-size'],['Platforms','col-platforms'],['Digest','col-digest']]) titles.append(el('th',className,title));
       if (canDelete) titles.append(el('th','actions',''));
       thead.append(titles); table.append(thead);
       const tbody = el('tbody');
@@ -613,32 +687,43 @@ function render() {
             if (check.checked) selection.add(key); else selection.delete(key);
             syncSelection();
           });
-          cell.append(check);
+          const hitArea = el('label');
+          hitArea.append(check);
+          cell.append(hitArea);
           row.append(cell);
           rowChecks.push({ key, check });
         }
-        const tagCell = el('td');
-        const versionCell = el('td');
-        for (const item of group) {
-          const isVersion = /^rev-[a-f0-9]{7,}/i.test(item.tag);
-          const tagLabel = el('span', isVersion ? 'tag-sha' : 'tag', item.tag);
-          tagLabel.title = item.tag;
-          (isVersion ? versionCell : tagCell).append(tagLabel);
+        const tagCell = el('td','tags');
+        for (const item of group) tagCell.append(tagButton(repo.name, item.tag));
+        row.append(tagCell);
+        for (const [label, value] of [['Tag updated¹', tag.tag_updated_at], ['Image built²', tag.built_at]]) {
+          const date = new Date(value);
+          const valid = value && !Number.isNaN(date.getTime());
+          const cell = el('td', valid ? 'timestamp' : 'missing');
+          if (valid) {
+            cell.append(imageDate.format(date),
+              el('small', 'clock', imageTime.format(date)));
+          } else cell.textContent = 'Unavailable';
+          cell.dataset.label = label;
+          row.append(cell);
         }
-        row.append(tagCell, versionCell);
-        row.append(el('td',tag.tag_updated_at?'':'missing',formatted(tag.tag_updated_at)));
-        row.append(el('td',tag.built_at?'':'missing',formatted(tag.built_at)));
         const size = el('td', tag.size_bytes == null ? 'missing' : '', sizeLabel(tag.size_bytes));
         if (tag.platform) size.append(el('small', 'platform', 'For ' + tag.platform));
+        size.dataset.label = 'Size³';
         row.append(size);
         row.append(el('td', tag.platforms?.length ? 'platforms-cell' : 'platforms-cell missing', tag.platforms?.join(', ') || 'Unavailable'));
         const digestCell = el('td');
+        digestCell.dataset.label = 'Digest';
         const digest = el('code','',tag.digest ? tag.digest.slice(0,23) + '…' : 'Unavailable');
         if (tag.digest) digest.title = tag.digest;
         digestCell.append(digest); row.append(digestCell);
         if (canDelete) {
           const cell = el('td','actions');
-          cell.append(button('Delete', 'danger small', () => deleteFlow(repo.name, { tag: tag.tag })));
+          const remove = button('', 'danger small', () => deleteFlow(repo.name, { tag: tag.tag }));
+          remove.title = 'Delete ' + repo.name + ':' + tag.tag;
+          remove.setAttribute('aria-label', remove.title);
+          remove.append(icon('M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7'));
+          cell.append(remove);
           row.append(cell);
         }
         tbody.append(row);
@@ -646,10 +731,10 @@ function render() {
       syncSelection();
       table.append(tbody);wrapper.append(table);card.append(wrapper);
     } else card.append(el('div','no-tags', repo.error ? 'Tags could not be read' : 'No tags found'));
-    const foot=el('div','repo-foot');
-    foot.append(el('span','', 'Last tagged: '+formatted(repo.updated_at)),el('span','', canDelete ? 'Publisher access' : 'Read-only'));
-    card.append(foot);list.append(card);
+    syncCard();
+    list.append(card);
   }
+  syncFold();
   notice.classList.toggle('hidden', shown > 0);
   if (!shown) notice.textContent = search ? 'No matching repositories or tags.' : 'No images have been pushed yet.';
 }
@@ -666,8 +751,11 @@ async function getHealth() {
 }
 function applyInventory() {
   document.querySelector('#repo-count').textContent=inventory.repository_count;
+  document.querySelector('#repo-label').textContent = inventory.repository_count === 1 ? 'repository' : 'repositories';
+  document.querySelector('#tag-label').textContent = inventory.tag_count === 1 ? 'tag' : 'tags';
   document.querySelector('#tag-count').textContent=inventory.tag_count;
   document.querySelector('#last-checked').textContent=formatted(inventory.generated_at);
+  document.querySelector('#access').textContent = inventory.can_delete ? 'Publisher access' : 'Read-only';
   pruneSelections();
   render();
 }
@@ -691,6 +779,7 @@ async function load() {
   } catch(error) {
     inventory = null;
     list.replaceChildren();
+    syncFold();
     showNotice(error.message || 'Inventory unavailable', true);
   } finally { refresh.disabled=false; }
   await getHealth();
@@ -720,6 +809,10 @@ function showSignin(message) {
   // A delete in progress may still be awaiting a fetch; make sure it cannot reopen or write to the dialog.
   ++deleteSeq;
   selectionByRepo.clear();
+  document.querySelector('#access').textContent = '';
+  folded.clear();
+  filter.value = '';
+  noticeCopy.textContent = '';
   deleteWait = null;
   if (deleteDialog.open) deleteDialog.close();
   deleteBusy.classList.add('hidden');
@@ -782,7 +875,10 @@ signout.addEventListener('click', async () => {
   try { await api('/api/session', 'DELETE', 'signout'); } catch { /* signed out locally regardless */ }
   showSignin();
 });
-filter.addEventListener('input',render);
+filter.addEventListener('input', () => {
+  folded.clear();
+  render();
+});
 refresh.addEventListener('click',load);
 async function measureRegistrySize() {
   const currentSession = session;
