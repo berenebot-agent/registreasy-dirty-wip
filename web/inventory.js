@@ -74,6 +74,16 @@ function showNotice(message, isError) {
 // A successful delete is confirmed by a toast that fades after a few seconds; anything the user has to
 // act on (a partial or unknown outcome, a collected failure) stays until dismissed.
 const TOAST_MS = 6000;
+// Per-manifest outcomes are only listed when some of them need attention; a clean delete is one line.
+const OUTCOME_WORDS = { deleted: 'deleted', refused: 'refused', aliased: 'has other tags', unknown: 'unknown' };
+function outcomeCounts(outcomes) {
+  const counts = new Map();
+  for (const entry of outcomes) counts.set(entry.status, (counts.get(entry.status) || 0) + 1);
+  return [...counts].map(([status, count]) => {
+    const word = OUTCOME_WORDS[status] || status;
+    return count + ' ' + (count === 1 ? 'manifest' : 'manifests') + ' ' + word;
+  }).join(', ');
+}
 let toastTimer;
 function hideDeleteResult() {
   clearTimeout(toastTimer);
@@ -82,11 +92,7 @@ function hideDeleteResult() {
 function showDeleteResult(message, detail, isError) {
   const body = el('div', 'toast-body');
   body.append(el('strong', '', message));
-  if (detail.length) {
-    const items = el('ul');
-    for (const entry of detail) items.append(el('li', '', entry.status + ' · ' + entry.digest));
-    body.append(items);
-  }
+  if (isError && detail.length) body.append(el('div', '', outcomeCounts(detail)));
   deleteResult.replaceChildren(body, document.querySelector('#delete-result-close'));
   deleteResult.classList.toggle('error', isError);
   deleteResult.classList.remove('hidden');
