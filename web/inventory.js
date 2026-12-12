@@ -170,7 +170,7 @@ async function deleteFlow(repo, selection) {
   const selector = tag ? { tag } : tags ? { tags } : {};
   const target = tag ? repo + ':' + tag : repo;
   const label = tag ? target : tags ? tags.length + (tags.length === 1 ? ' selected tag' : ' selected tags') + ' in ' + repo : repo;
-  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : tags ? 'Delete selected tags in:' : 'Delete all tags in:';
+  document.querySelector('#delete-title').textContent = tag ? 'Delete:' : tags ? 'Delete selected tags in:' : 'Delete all in:';
   const meta = document.querySelector('#delete-meta');
   meta.replaceChildren(el('code', '', target));
   deleteError.classList.add('hidden');
@@ -572,7 +572,7 @@ function render() {
       bulkButton.disabled = true;
       actions.append(bulkButton);
     }
-    if (canDelete && repo.tags.length) actions.append(button('Delete all tags', 'danger', () => deleteFlow(repo.name, null)));
+    if (canDelete && repo.tags.length) actions.append(button('Delete all', 'danger', () => deleteFlow(repo.name, null)));
     head.append(el('div','repo-title',repo.name), actions);
     card.append(head);
     if (tags.length) {
