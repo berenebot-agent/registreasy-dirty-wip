@@ -104,6 +104,9 @@ if [[ "$anonymous_pull" == 1 ]]; then
     expect 401 "$(request POST /v2/smoke/blobs/uploads/ -H 'Authorization: Bearer anonymous')" "anonymous token cannot start an upload"
     publisher_token="$(curl -fsS "${push[@]}" "$endpoint/registry/token" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
     expect 401 "$(request POST /v2/smoke/blobs/uploads/ -H "Authorization: Bearer ${publisher_token}0")" "invalid publisher token cannot start an upload"
+    rejected_headers="$(curl -sS --max-time 15 --dump-header - --output /dev/null -X POST \
+        -H "Authorization: Bearer ${publisher_token}0" "$endpoint/v2/smoke/blobs/uploads/")"
+    grep_check "rejected token gets a renewed Bearer challenge" -E '^www-authenticate: Bearer realm=.*error="invalid_token"' <(printf '%s\n' "$rejected_headers")
     expect 202 "$(request POST /v2/smoke/blobs/uploads/ -H "Authorization: Bearer $publisher_token")" "publisher token can start an upload"
 else
     expect 401 "$(request GET /v2/)" "anonymous read challenged"
