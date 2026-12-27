@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import threading
 import unittest
@@ -126,6 +127,8 @@ class HelpersTest(unittest.TestCase):
         self.assertFalse(inventory.same_host("null", "reg.example.com"))
         self.assertFalse(inventory.same_host(None, "reg.example.com"))
         self.assertFalse(inventory.same_host("https://reg.example.com.evil.example", "reg.example.com"))
+        self.assertFalse(inventory.same_host("http://reg.example.com:bad", "reg.example.com"))
+        self.assertFalse(inventory.same_host("http://[", "reg.example.com"))
 
     def test_parse_basic(self):
         self.assertEqual(inventory.parse_basic("Basic cHVzaDpzZWNyZXQ6eA=="), ("push", "secret:x"))
@@ -139,6 +142,12 @@ class HelpersTest(unittest.TestCase):
             self.assertFalse(inventory.verify_password("push", "a\nb", "/x"))
             self.assertFalse(inventory.verify_password(None, "pw", "/x"))
             run.assert_not_called()
+
+
+    def test_verify_password_rejects_unencodable_text(self):
+        real = subprocess.run
+        with mock.patch("subprocess.run", side_effect=lambda _, **kw: real(["cat"], **kw)):
+            self.assertFalse(inventory.verify_password("push", "\ud800", "/x"))
 
 
 class RegistryWriteTokenTest(unittest.TestCase):
@@ -289,6 +298,14 @@ class HandlerTest(unittest.TestCase):
         cookie = {"Cookie": self.cookie(headers["Set-Cookie"])}
         self.clock.t += 61
         self.assertEqual(self.call("GET", "/api/inventory", headers=cookie)[0], 401)
+
+    def test_session_survives_other_apps_cookies(self):
+        _, headers, _ = self.signin()
+        cookie = self.cookie(headers["Set-Cookie"])
+        for other in ('prefs={"a":1}', "flag", "x=a b"):
+            with self.subTest(other=other):
+                status = self.call("GET", "/api/session", headers={"Cookie": f"{other}; {cookie}; {other}"})[0]
+                self.assertEqual(status, 200)
 
     def test_https_cookie_ignored_on_plain_http(self):
         _, headers, _ = self.signin()

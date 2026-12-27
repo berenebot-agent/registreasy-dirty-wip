@@ -94,7 +94,7 @@ def verify_password(user, password, htpasswd):
             ["htpasswd", "-v", "-i", htpasswd, user],
             input=password + "\n", capture_output=True, text=True, timeout=10,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, UnicodeError, subprocess.SubprocessError):
         return False
     return result.returncode == 0
 
@@ -250,15 +250,18 @@ def same_host(origin, host):
     """True when an Origin header names this host (scheme ignored; ports compared)."""
     if not origin or not host:
         return False
-    parsed = urllib.parse.urlsplit(origin)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        default = 443 if parsed.scheme == "https" else 80
+        origin_host = parsed.hostname.lower(), parsed.port or default
+        target = urllib.parse.urlsplit("//" + host)
+        if not target.hostname:
+            return False
+        return origin_host == (target.hostname.lower(), target.port or default)
+    except ValueError:  # malformed port or IPv6 address
         return False
-    default = 443 if parsed.scheme == "https" else 80
-    origin_host = parsed.hostname.lower(), parsed.port or default
-    target = urllib.parse.urlsplit("//" + host)
-    if not target.hostname:
-        return False
-    return origin_host == (target.hostname.lower(), target.port or default)
 
 
 def log_auth_failure(client, user):
@@ -483,10 +486,13 @@ def manifest_dependencies(encoded, digest):
     manifest, _ = request(f"/v2/{encoded}/manifests/{digest}", ACCEPT)
     if not isinstance(manifest, dict) or manifest.get("schemaVersion") != 2:
         raise ValueError("Could not inspect a repository manifest")
-    descriptors = manifest.get("manifests", [])
+    # Go clients write an empty list or absent subject as null.
+    descriptors = manifest.get("manifests")
+    if descriptors is None:
+        descriptors = []
     if not isinstance(descriptors, list):
         raise ValueError("Could not inspect manifest dependencies")
-    subject = [manifest["subject"]] if "subject" in manifest else []
+    subject = [manifest["subject"]] if manifest.get("subject") is not None else []
     for descriptor in descriptors + subject:
         if not isinstance(descriptor, dict) or not DIGEST_RE.fullmatch(str(descriptor.get("digest", ""))):
             raise ValueError("Could not inspect a manifest dependency")
@@ -725,10 +731,12 @@ def health():
         stats = os.statvfs(DATA)
         free = stats.f_bavail * stats.f_frsize
         probe = DATA / f".health-probe-{os.getpid()}-{threading.get_ident()}"
-        with probe.open("x") as out:
-            out.write("ok")
-        probe.unlink()
-        writable = True
+        try:
+            probe.write_text("ok")
+            writable = True
+        finally:
+            # A full disk can create the file but fail the write.
+            probe.unlink(missing_ok=True)
     except OSError:
         telemetry.count("storage_unwritable")
     return {
@@ -760,14 +768,14 @@ class Handler(BaseHTTPRequestHandler):
         return SECURE_COOKIE if self.scheme() == "https" else PLAIN_COOKIE
 
     def cookie_token(self):
-        from http.cookies import CookieError, SimpleCookie
-        jar = SimpleCookie()
-        try:
-            jar.load(self.headers.get("Cookie") or "")
-        except CookieError:
-            return None
-        morsel = jar.get(self.cookie_name())
-        return morsel.value if morsel else None
+        # Browsers share cookies across ports, so other apps on this host can add
+        # values that make SimpleCookie discard the whole header.
+        token = None
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == self.cookie_name():
+                token = value
+        return token
 
     def cookie_header(self, token, clear=False):
         parts = [f"{self.cookie_name()}={'' if clear else token}", "Path=/", "HttpOnly", "SameSite=Strict"]

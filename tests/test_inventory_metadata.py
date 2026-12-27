@@ -109,6 +109,34 @@ class RegistrySizeTest(unittest.TestCase):
             self.assertIsNone(inventory.registry_size())
 
 
+class HealthTest(unittest.TestCase):
+    def test_storage_recovers_after_a_full_disk(self):
+        def full(path, _):
+            path.touch()
+            raise OSError(28, "No space left on device")
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(inventory, "DATA", pathlib.Path(directory)), \
+                mock.patch.object(inventory, "request", return_value=({}, {})):
+            with mock.patch.object(pathlib.Path, "write_text", full):
+                self.assertFalse(inventory.health()["storage"]["writable"])
+            self.assertEqual(list(pathlib.Path(directory).iterdir()), [])
+            self.assertEqual(inventory.health()["status"], "ok")
+
+
+class ManifestDependencyTest(unittest.TestCase):
+    def test_null_lists_and_subject_mean_no_dependencies(self):
+        manifest = {"schemaVersion": 2, "manifests": None, "subject": None}
+        with mock.patch.object(inventory, "request", return_value=(manifest, {})):
+            self.assertEqual(inventory.manifest_dependencies("repo", "digest"), (set(), set()))
+
+    def test_malformed_dependencies_are_still_refused(self):
+        for extra in ({"manifests": {}}, {"manifests": [None]}, {"subject": {}}):
+            with self.subTest(extra=extra), mock.patch.object(
+                    inventory, "request", return_value=({"schemaVersion": 2, **extra}, {})):
+                with self.assertRaises(ValueError):
+                    inventory.manifest_dependencies("repo", "digest")
+
+
 class DeleteCollectionTest(unittest.TestCase):
     child = "sha256:" + "a" * 64
     index = "sha256:" + "b" * 64
