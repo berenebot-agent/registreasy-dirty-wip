@@ -49,7 +49,9 @@ smoke_die() {
 request() {
     local method="$1" path="$2"
     shift 2
-    curl -sS --max-time 15 --output /dev/null --write-out '%{http_code}' -X "$method" "$@" "$endpoint$path"
+    local headers=()
+    [[ -n "${workdir:-}" ]] && headers=(--dump-header "$workdir/headers")
+    curl -sS --max-time 15 --output /dev/null "${headers[@]}" --write-out '%{http_code}' -X "$method" "$@" "$endpoint$path"
 }
 expect() {
     local expected="$1" actual="$2" description="$3"
@@ -152,10 +154,9 @@ trap 'rm -rf "$workdir"' EXIT
 signin() {  # signin <user> <password> [curl args...] -> HTTP status; headers in $workdir/headers
     local user="$1" password="$2"
     shift 2
-    curl -sS --max-time 15 --output "$workdir/body" --dump-header "$workdir/headers" --write-out '%{http_code}' \
-        -X POST -H 'Content-Type: application/json' \
+    request POST /api/session -H 'Content-Type: application/json' \
         --data-binary "$(python3 -c 'import json,sys; print(json.dumps({"username":sys.argv[1],"password":sys.argv[2]}))' "$user" "$password")" \
-        "$@" "$endpoint/api/session"
+        "$@"
 }
 cookie_of() { awk 'tolower($1) == "set-cookie:" { sub(/\r$/, ""); split($2, kv, ";"); print kv[1] }' "$workdir/headers"; }
 
@@ -173,6 +174,7 @@ expect 403 "$(signin "$reader_user" "$reader_password" -H 'X-Registreasy-Action:
 expect 401 "$(signin "$reader_user" incorrect -H 'X-Registreasy-Action: signin' -H "Origin: $origin" -H "X-Forwarded-For: $scratch_ip")" "sign-in rejects a wrong password"
 expect 200 "$(signin "$reader_user" "$reader_password" -H 'X-Registreasy-Action: signin' -H "Origin: $origin")" "an account can sign in"
 grep_check "session cookie is HttpOnly and SameSite=Strict" -E '^set-cookie:.*HttpOnly.*SameSite=Strict' "$workdir/headers"
+grep_check "session cookie expires with the 30-day maximum" -E '^set-cookie: [^;]*;.*Max-Age=259[0-9]{4}' "$workdir/headers"
 if [[ "$origin" == https://* ]]; then
     grep_check "HTTPS cookie is __Host- and Secure" -E '^set-cookie: __Host-registreasy_session=.*Secure' "$workdir/headers"
 fi
@@ -194,6 +196,7 @@ expect 403 "$(request DELETE /api/session -b "$push_cookie" -H "Origin: $origin"
 for session in reader publisher; do
     if [[ "$session" == reader ]]; then c="$pull_cookie"; else c="$push_cookie"; fi
     expect 200 "$(request DELETE /api/session -b "$c" -H "Origin: $origin" -H 'X-Registreasy-Action: signout')" "sign out ($session session)"
+    grep_check "sign-out clears the cookie ($session session)" -E '^set-cookie: [^;]*;.*Max-Age=0' "$workdir/headers"
     expect 401 "$(request GET /api/session -b "$c")" "signed-out cookie is rejected by the server ($session session)"
 done
 

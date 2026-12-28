@@ -125,8 +125,8 @@ def env_int(name, default, low, high):
     return max(low, min(high, value))
 
 
-SESSION_IDLE_SECONDS = env_int("SESSION_IDLE_SECONDS", 1800, 1, 7 * 86400)
-SESSION_MAX_SECONDS = env_int("SESSION_MAX_SECONDS", 43200, 1, 30 * 86400)
+SESSION_IDLE_SECONDS = env_int("SESSION_IDLE_SECONDS", 7 * 86400, 1, 7 * 86400)
+SESSION_MAX_SECONDS = env_int("SESSION_MAX_SECONDS", 30 * 86400, 1, 30 * 86400)
 SESSION_LIMIT = env_int("SESSION_LIMIT", 1000, 1, 100000)
 SECURE_COOKIE = "__Host-registreasy_session"
 PLAIN_COOKIE = "registreasy_session"
@@ -815,12 +815,16 @@ class Handler(BaseHTTPRequestHandler):
                 token = value
         return token
 
-    def cookie_header(self, token, clear=False):
+    def cookie_header(self, token, clear=False, max_age=None):
+        # A persistent cookie so a browser restart keeps the signed-in session;
+        # its lifetime never exceeds the server-side absolute limit.
         parts = [f"{self.cookie_name()}={'' if clear else token}", "Path=/", "HttpOnly", "SameSite=Strict"]
         if self.scheme() == "https":
             parts.append("Secure")
         if clear:
             parts.append("Max-Age=0")
+        elif max_age is not None:
+            parts.append(f"Max-Age={max_age}")
         return "; ".join(parts)
 
     # --- responses ---
@@ -957,7 +961,8 @@ class Handler(BaseHTTPRequestHandler):
         item = SESSIONS.get(token)
         principal = {"user": user, "role": role, "session": item}
         telemetry.count("sign_ins_total")
-        self.as_json(200, self.session_view(principal), [("Set-Cookie", self.cookie_header(token))])
+        max_age = max(1, int(item["expires_at"] - now()))
+        self.as_json(200, self.session_view(principal), [("Set-Cookie", self.cookie_header(token, max_age=max_age))])
 
     def sign_out(self):
         error = self.require_action("signout", need_origin=True)
