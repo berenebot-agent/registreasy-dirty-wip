@@ -109,16 +109,10 @@ const deleteError = document.querySelector('#delete-error');
 function deleteSummary(selection, plan) {
   const lines = [];
   if (selection?.tag) {
-    const attached = new Set(plan.attachment_digests);
-    lines.push('Removes ' + plan.digests.filter(digest => !attached.has(digest)).join(', '));
+    lines.push('Removes ' + plan.digests.join(', '));
   } else {
     lines.push(plan.tags.length + (plan.tags.length === 1 ? ' tag: ' : ' tags: ') + plan.tags.join(', '));
     lines.push('Removes ' + plan.digests.length + (plan.digests.length === 1 ? ' manifest' : ' manifests'));
-  }
-  const attachments = count => count + (count === 1 ? ' attachment' : ' attachments') + ' (such as signatures or SBOMs)';
-  if (plan.attachments) lines.push('Also removes ' + attachments(plan.attachments));
-  if (plan.attachments_at_collection) {
-    lines.push('Garbage collection will also remove ' + attachments(plan.attachments_at_collection));
   }
   return lines;
 }

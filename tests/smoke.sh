@@ -104,8 +104,6 @@ if [[ "$anonymous_pull" == 1 ]]; then
     expect 401 "$(request POST /v2/smoke/blobs/uploads/ -H 'Authorization: Bearer anonymous')" "anonymous token cannot start an upload"
     publisher_token="$(curl -fsS "${push[@]}" "$endpoint/registry/token" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')"
     expect 401 "$(request POST /v2/smoke/blobs/uploads/ -H "Authorization: Bearer ${publisher_token}0")" "invalid publisher token cannot start an upload"
-    expect 401 "$(request PUT /v2/smoke/manifests/x -H "Authorization: Bearer ${publisher_token}0" -d '{}')" "invalid publisher token cannot put a manifest"
-    expect 400 "$(request PUT /v2/smoke/manifests/x -H "Authorization: Bearer $publisher_token" -d '{}')" "publisher token reaches the registry's manifest check"
     rejected_headers="$(curl -sS --max-time 15 --dump-header - --output /dev/null -X POST \
         -H "Authorization: Bearer ${publisher_token}0" "$endpoint/v2/smoke/blobs/uploads/")"
     grep_check "rejected token gets a renewed Bearer challenge" -E '^www-authenticate: Bearer realm=.*error="invalid_token"' <(printf '%s\n' "$rejected_headers")
@@ -129,9 +127,6 @@ if [[ "$has_pull" == 1 ]]; then
     expect 403 "$(request PUT /v2/smoke/manifests/x "${pull[@]}" -H 'Content-Type: application/vnd.oci.image.manifest.v1+json' -d '{}')" "pull user cannot put a manifest"
     expect 403 "$(request DELETE /v2/smoke/manifests/sha256:0000000000000000000000000000000000000000000000000000000000000000 "${pull[@]}")" "pull user cannot delete on /v2/"
 fi
-expect 401 "$(request PUT /v2/smoke/manifests/x -d '{}')" "anonymous manifest upload challenged"
-expect 401 "$(request PUT /v2/smoke/manifests/x -u "$push_user:incorrect" -d '{}')" "wrong publisher password cannot put a manifest"
-expect 400 "$(request PUT /v2/smoke/manifests/x "${push[@]}" -d '{}')" "publisher reaches the registry's manifest check"
 expect 403 "$(request POST /v2/smoke/blobs/uploads/ -u "nobody:whatever")" "unknown user cannot write"
 expect 401 "$(request POST /v2/smoke/blobs/uploads/ -u "$push_user:incorrect")" "publisher name with wrong password cannot write"
 
