@@ -10,6 +10,10 @@ Collection closes the registry listener while requests drain. If draining or wai
 
 When you delete a tagged OCI index or Docker manifest list, Registreasy queues its untagged child manifests for cleanup. The maintenance window rechecks tags and references before pruning those children. This covers build attestations and platform images stored under the index. Untagged manifests outside that queue, including children of indexes deleted by earlier versions, are kept available by digest.
 
+Attachments such as signatures and SBOMs (OCI manifests with a `subject`) are deleted with their image, along with the `sha256-…` tag that lists them. The delete preview shows how many. Attachments on an index's child images are queued and collected with those children. An attachment with its own tag is never removed implicitly: delete that tag first, or select it too. Cosign's older `sha256-….sig` tags are ordinary tags, so delete them separately.
+
+While a confirmed delete runs, manifest uploads to the same repository wait up to 30 seconds, then fail with `503` and can be retried. Other repositories are unaffected. A delete waits up to 10 seconds for uploads already in progress, then stops without removing anything.
+
 For manual CLI collection, stop the service first and keep it stopped until the command exits. Use **Settings** to process Registreasy's index cleanup queue. The standalone Distribution command retains untagged manifests.
 
 ```bash

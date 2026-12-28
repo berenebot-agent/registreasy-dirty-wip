@@ -2,6 +2,7 @@
 import pathlib
 import sys
 import tempfile
+import threading
 import urllib.error
 import unittest
 from unittest import mock
@@ -127,7 +128,7 @@ class ManifestDependencyTest(unittest.TestCase):
     def test_null_lists_and_subject_mean_no_dependencies(self):
         manifest = {"schemaVersion": 2, "manifests": None, "subject": None}
         with mock.patch.object(inventory, "request", return_value=(manifest, {})):
-            self.assertEqual(inventory.manifest_dependencies("repo", "digest"), (set(), set()))
+            self.assertEqual(inventory.manifest_dependencies("repo", "digest"), (set(), set(), None))
 
     def test_malformed_dependencies_are_still_refused(self):
         for extra in ({"manifests": {}}, {"manifests": [None]}, {"subject": {}}):
@@ -150,14 +151,17 @@ class DeleteCollectionTest(unittest.TestCase):
         self.enterContext(mock.patch.object(inventory.maintenance, "LOCK", self.data / "gc.lock"))
         self.tags = {"latest": self.child}
         self.references = {}
+        self.subjects = {}
         self.enterContext(mock.patch.object(inventory, "paged", side_effect=lambda *_: list(self.tags)))
         self.enterContext(mock.patch.object(inventory, "tag_digests", side_effect=lambda *_: self.tags))
         self.enterContext(mock.patch.object(inventory, "request", side_effect=self.manifest))
         self.revision(self.child)
 
     def manifest(self, path, _):
-        children = self.references.get(path.rsplit("/", 1)[-1], set())
-        return {"schemaVersion": 2, "manifests": [{"digest": child} for child in children]}, {}
+        digest = path.rsplit("/", 1)[-1]
+        subject = self.subjects.get(digest)
+        return {"schemaVersion": 2, "manifests": [{"digest": child} for child in self.references.get(digest, set())],
+                "subject": subject and {"digest": subject}}, {}
 
     def revision(self, digest):
         path = self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / digest[7:]
@@ -276,6 +280,81 @@ class DeleteCollectionTest(unittest.TestCase):
             inventory.prune_index_children()
             self.assertEqual(deletion.call_count, 3)
 
+    def attach(self, digest, subject):
+        self.revision(digest)
+        self.subjects[digest] = subject
+
+    def remove(self, _, digest):
+        revision = self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / digest[7:]
+        (revision / "link").unlink()
+        self.tags = {tag: target for tag, target in self.tags.items() if target != digest}
+        return "deleted"
+
+    def test_attachments_and_their_lists_go_with_the_image(self):
+        signature, nested, current, old, unrelated = ("sha256:" + c * 64 for c in "def01")
+        self.tags.update({"other": self.other, self.child.replace(":", "-"): current})
+        self.revision(self.other)
+        self.attach(signature, self.child)
+        self.attach(nested, signature)
+        self.attach(unrelated, self.other)
+        for digest in (current, old):
+            self.revision(digest)
+            self.references[digest] = {signature}
+        preview = self.preview(tag="latest")
+        self.assertEqual((preview["attachments"], preview["attachments_at_collection"]), (2, 0))
+        self.assertEqual(set(preview["digests"]), {self.child, signature, nested, current, old})
+        self.assertEqual(set(preview["digests"]) - set(preview["attachment_digests"]), {self.child})
+        self.assertEqual(preview["digests"][-1], self.child)
+        with mock.patch.object(inventory, "remove_manifest", side_effect=self.remove):
+            self.assertEqual(self.confirm(preview)["outcome"], "confirmed")
+        self.assertEqual(self.tags, {"other": self.other})
+
+    def test_attachment_changes_make_the_plan_stale(self):
+        preview = self.preview(tag="latest")
+        self.attach(self.other, self.child)
+        with mock.patch.object(inventory, "remove_manifest") as deletion, self.assertRaises(inventory.Conflict):
+            self.confirm(preview)
+        deletion.assert_not_called()
+
+    def test_tagged_or_shared_attachments_are_not_removed(self):
+        self.attach(self.other, self.child)
+        self.tags["signature"] = self.other
+        with self.assertRaisesRegex(ValueError, "referenced by retained manifest"):
+            self.preview(tag="latest")
+        del self.tags["signature"]
+        self.revision(self.index)
+        self.tags["release"] = self.index
+        self.references[self.index] = {self.other}
+        with self.assertRaisesRegex(ValueError, "referenced by retained manifest"):
+            self.preview(tag="latest")
+
+    def test_child_attachments_are_collected_unless_the_child_is_used_again(self):
+        signature, listing, reused = ("sha256:" + c * 64 for c in "def")
+        for reuse in (True, False):
+            self.tags = {"latest": self.index, self.child.replace(":", "-"): listing}
+            if reuse:
+                self.attach(signature, self.child)
+                self.revision(listing)
+                self.references.update({self.index: {self.child}, listing: {signature}, reused: {self.child}})
+                self.revision(reused)
+                (self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / reused[7:] / "link").unlink()
+            link = self.data / "docker/registry/v2/repositories/team/_manifests/revisions/sha256" / self.index[7:] / "link"
+            link.parent.mkdir(exist_ok=True)
+            link.write_text(self.index)
+            with self.subTest(reuse=reuse), \
+                    mock.patch.object(inventory, "remove_manifest", side_effect=self.remove) as deletion:
+                preview = self.preview(tag="latest")
+                self.assertEqual((preview["attachments"], preview["attachments_at_collection"]), (0, 1))
+                self.confirm(preview)
+                self.assertEqual([call.args[1] for call in deletion.call_args_list], [self.index])
+                again = link.parent.parent / reused[7:] / "link"
+                if reuse:
+                    again.write_text(reused)
+                inventory.prune_index_children()
+                removed = [call.args[1] for call in deletion.call_args_list[1:]]
+                self.assertEqual(removed, [] if reuse else [listing, signature, self.child])
+                again.unlink(missing_ok=True)
+
     def test_http_error_and_timeout_have_distinct_outcomes(self):
         for effect, status in ((urllib.error.HTTPError("", 404, "", {}, None), "refused"),
                                (urllib.error.HTTPError("", 500, "", {}, None), "unknown"),
@@ -286,3 +365,36 @@ class DeleteCollectionTest(unittest.TestCase):
                 else:
                     call.return_value = effect
                 self.assertEqual(inventory.remove_manifest("team", self.child), status)
+
+
+class RepositoryGateTest(unittest.TestCase):
+    def test_delete_holds_only_its_own_repository(self):
+        gate, order = inventory.RepositoryGate(), []
+
+        def push(repo):
+            with gate.push(repo) as waited:
+                order.append((repo, waited))
+
+        with gate.delete("team"):
+            push("other")
+            held = threading.Thread(target=push, args=("team",))
+            held.start()
+            held.join(0.1)
+            self.assertTrue(held.is_alive())
+            order.append("deleted")
+        held.join(5)
+        self.assertEqual(order, [("other", False), "deleted", ("team", True)])
+        self.assertEqual((gate.pushes, gate.deleting), ({}, set()))
+
+    def test_waits_are_bounded_and_release_the_repository(self):
+        gate = inventory.RepositoryGate()
+        with mock.patch.object(inventory, "PUSH_WAIT_SECONDS", 0.01), \
+                mock.patch.object(inventory, "DELETE_WAIT_SECONDS", 0.01):
+            with gate.delete("team"), self.assertRaises(inventory.PushBlocked):
+                with gate.push("team"):
+                    self.fail("the push ran during a delete")
+            with gate.push("team"), gate.push("team"), self.assertRaises(inventory.Conflict):
+                with gate.delete("team"):
+                    self.fail("the delete ran during a push")
+        with gate.delete("team"):
+            pass
