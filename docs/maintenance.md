@@ -1,5 +1,9 @@
 # Maintenance and recovery
 
+## Deleting while pushing
+
+Make sure nothing is being pushed to a repository before you delete from it. Online deletes do not hold pushes. A change made before you confirm stops the delete with a "registry changed" error, but the check and the removal are not atomic: a push or retag that lands while the delete runs, and points a tag at a manifest being removed, can lose that tag. **Delete and collect now** deletes before the listener closes, so it has the same risk.
+
 ## Reclaim disk space
 
 Deletes leave the registry online. The push user can choose **Run now** in **Settings** for an offline collection or enable a daily window for pending cleanup. A new or previously unsaved schedule is off. When enabled, the initial time is 03:00 in `TZ` (UTC by default). Saved schedules and time zones survive restarts.
