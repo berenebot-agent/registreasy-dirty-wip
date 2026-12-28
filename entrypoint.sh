@@ -222,8 +222,9 @@ while services_running; do
             # A disconnected client can leave its delete handler running.
             if wait_for_gc_lock; then
                 gc_deadline=$((SECONDS + GC_TIMEOUT_SECONDS))
-                outcome=completed
-                if [[ -f /data/.registreasy-gc-index-children.json ]]; then
+                # A queued delete runs first. A stale or failed one skips collection.
+                run_gc_step python3 /opt/registreasy/inventory.py apply-delete
+                if [[ "$outcome" == completed && -f /data/.registreasy-gc-index-children.json ]]; then
                     gc_log 'requests drained; checking untagged children of deleted indexes'
                     run_gc_step python3 /opt/registreasy/inventory.py prune-index-children
                 fi

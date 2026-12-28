@@ -187,6 +187,44 @@ class DeleteCollectionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "referenced by retained manifest"):
             self.confirm(preview)
 
+    def queue(self):
+        preview = self.preview(tag="latest")
+        body = {"repo": "team", "tag": "latest", "plan_id": preview["plan_id"], "collect": True}
+        with mock.patch.object(inventory, "call") as call:
+            self.assertTrue(inventory.delete_images(body)["queued"])
+        call.assert_not_called()
+
+    def queued_status(self):
+        return inventory.maintenance.read(inventory.maintenance.JOB, {})["delete"]["status"]
+
+    def test_queued_delete_runs_once_after_drain(self):
+        self.queue()
+        with self.assertRaises(inventory.maintenance.Busy):
+            self.queue()
+        with mock.patch.object(inventory, "call", return_value=(202, {})) as call:
+            self.assertTrue(inventory.apply_queued_delete())
+            self.assertEqual(self.queued_status(), "confirmed")
+            self.assertFalse(inventory.apply_queued_delete())
+        call.assert_called_once()
+
+    def test_queued_delete_with_stale_plan_removes_nothing(self):
+        self.queue()
+        self.tags["new"] = self.child
+        with mock.patch.object(inventory, "call") as call:
+            self.assertFalse(inventory.apply_queued_delete())
+        call.assert_not_called()
+        self.assertEqual(self.queued_status(), "not_deleted")
+
+    def test_interrupted_queued_delete_is_not_repeated(self):
+        self.queue()
+        with mock.patch.object(inventory, "remove_manifest", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                inventory.apply_queued_delete()
+        self.assertEqual(self.queued_status(), "started")
+        with mock.patch.object(inventory, "call") as call:
+            self.assertFalse(inventory.apply_queued_delete())
+        call.assert_not_called()
+
     def test_changed_tags_refused_before_mutation(self):
         preview = self.preview()
         self.tags["new"] = self.child
