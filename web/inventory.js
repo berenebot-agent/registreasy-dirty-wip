@@ -747,8 +747,11 @@ function render() {
         digestCell.append(digest); row.append(digestCell);
         if (canDelete) {
           const cell = el('td','actions');
-          const remove = button('', 'danger small', () => deleteFlow(repo.name, { tag: tag.tag }));
-          remove.title = 'Delete ' + repo.name + ':' + tag.tag;
+          // Tags sharing a row share a manifest, and the server only deletes it with all of them.
+          const names = group.map(item => item.tag);
+          const remove = button('', 'danger small', () =>
+            deleteFlow(repo.name, names.length > 1 ? { tags: names } : { tag: tag.tag }));
+          remove.title = 'Delete ' + repo.name + ':' + names.join(', ');
           remove.setAttribute('aria-label', remove.title);
           remove.append(icon('M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7'));
           cell.append(remove);
