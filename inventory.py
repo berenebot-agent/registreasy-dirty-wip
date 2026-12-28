@@ -17,7 +17,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from graphlib import TopologicalSorter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
@@ -305,62 +304,6 @@ class Conflict(ValueError):
     """The registry changed between a delete preview and its confirmation."""
 
 
-class PushBlocked(Exception):
-    """A delete in the same repository did not finish in time."""
-
-
-PUSH_WAIT_SECONDS = 30
-DELETE_WAIT_SECONDS = 10
-
-
-class RepositoryGate:
-    """Keeps manifest uploads and a delete in one repository from overlapping.
-
-    Uploads run together, and other repositories are unaffected. Without this,
-    deleting a digest also drops a tag pushed to it moments earlier.
-    """
-
-    def __init__(self):
-        self.changed = threading.Condition()
-        self.pushes = {}
-        self.deleting = set()
-
-    @contextmanager
-    def push(self, repo):
-        """Yields True when the upload had to wait for a delete."""
-        with self.changed:
-            waited = repo in self.deleting
-            if not self.changed.wait_for(lambda: repo not in self.deleting, PUSH_WAIT_SECONDS):
-                raise PushBlocked
-            self.pushes[repo] = self.pushes.get(repo, 0) + 1
-        try:
-            yield waited
-        finally:
-            with self.changed:
-                self.pushes[repo] -= 1
-                if not self.pushes[repo]:
-                    del self.pushes[repo]
-                self.changed.notify_all()
-
-    @contextmanager
-    def delete(self, repo):
-        # maintenance.locked() already allows only one delete at a time.
-        with self.changed:
-            self.deleting.add(repo)
-        try:
-            with self.changed:
-                if not self.changed.wait_for(lambda: repo not in self.pushes, DELETE_WAIT_SECONDS):
-                    raise Conflict("a push to this repository is still in progress; try again")
-            yield
-        finally:
-            with self.changed:
-                self.deleting.discard(repo)
-                self.changed.notify_all()
-
-
-GATE = RepositoryGate()
-
-
 def paged(path, key):
     results = []
     last = None
@@ -537,7 +480,6 @@ def tag_digests(repo, tags):
 class ManifestLinks(NamedTuple):
     children: set[str]
     references: set[str]
-    subject: str | None = None  # the manifest this one is attached to
 
 
 def manifest_dependencies(encoded, digest):
@@ -550,14 +492,12 @@ def manifest_dependencies(encoded, digest):
         descriptors = []
     if not isinstance(descriptors, list):
         raise ValueError("Could not inspect manifest dependencies")
-    subject = manifest.get("subject")
-    for descriptor in descriptors + ([] if subject is None else [subject]):
+    subject = [manifest["subject"]] if manifest.get("subject") is not None else []
+    for descriptor in descriptors + subject:
         if not isinstance(descriptor, dict) or not DIGEST_RE.fullmatch(str(descriptor.get("digest", ""))):
             raise ValueError("Could not inspect a manifest dependency")
     children = {descriptor["digest"] for descriptor in descriptors}
-    if subject is None:
-        return ManifestLinks(children, children)
-    return ManifestLinks(children, children | {subject["digest"]}, subject["digest"])
+    return ManifestLinks(children, children | {descriptor["digest"] for descriptor in subject})
 
 
 def manifest_graph(repo, encoded):
@@ -590,62 +530,6 @@ def reachable(graph, roots, *, children_only=False, stop=()):
     return seen.difference(stop)
 
 
-def link_attachment_lists(graph, digests):
-    """Link attachment lists in graph to their subject, and return their digests.
-
-    Distribution has no referrers API, so clients list the attachments of
-    sha256:X in an index tagged sha256-X. Each update leaves the old list untagged.
-    """
-    tags = {}
-    for tag, digest in digests.items():
-        tags.setdefault(digest, []).append(tag)
-    lists = {}
-    for digest, links in graph.items():
-        if not links.children or links.subject:
-            continue
-        subjects = {graph[child].subject for child in links.children if child in graph}
-        names = tags.get(digest, [])
-        if names:
-            subject = names[0].replace("sha256-", "sha256:", 1) if len(names) == 1 else None
-        else:
-            subject = next(iter(subjects), None)
-        # Anything listed that belongs elsewhere makes this an ordinary index.
-        if subject in graph and subject != digest and subjects <= {subject}:
-            lists[digest] = subject
-    for digest, subject in lists.items():
-        links = graph[digest]
-        graph[digest] = ManifestLinks(links.children, links.references | {subject}, subject)
-    return set(lists)
-
-
-def attached(graph, subjects, keep):
-    """Manifests attached to subjects, directly or through another attachment."""
-    by_subject = {}
-    for digest, links in graph.items():
-        if links.subject and digest not in keep:
-            by_subject.setdefault(links.subject, set()).add(digest)
-    seen = set(subjects)
-    pending = list(seen)
-    while pending:
-        found = by_subject.get(pending.pop(), set()) - seen
-        seen |= found
-        pending.extend(found)
-    return seen.difference(subjects)
-
-
-def collectable(graph, candidates, tagged, lists):
-    """The queued candidates that nothing retained still needs."""
-    # A list's own tag does not keep it once its subject is queued too.
-    tagged = tagged - {digest for digest in lists & candidates if graph[digest].subject in candidates}
-    retained = reachable(graph, (graph.keys() - candidates) | tagged)
-    while True:
-        # A child image that is in use again keeps its attachments.
-        kept = {digest for digest in candidates - retained if graph[digest].subject in retained & candidates}
-        if not kept:
-            return candidates - retained
-        retained |= reachable(graph, kept)
-
-
 def delete_order(graph, selected):
     # Delete referring manifests before their dependencies.
     order = TopologicalSorter({digest: () for digest in sorted(selected)})
@@ -675,9 +559,9 @@ def prune_index_children():
         candidates = graph.keys() & set(digests)
         if not candidates:
             continue
-        digests = tag_digests(repo, repository_tags(encoded))
-        lists = link_attachment_lists(graph, digests)
-        for digest in delete_order(graph, collectable(graph, candidates, set(digests.values()), lists)):
+        tagged = set(tag_digests(repo, repository_tags(encoded)).values())
+        retained = reachable(graph, (graph.keys() - candidates) | tagged)
+        for digest in delete_order(graph, candidates - retained):
             if remove_manifest(encoded, digest) != "deleted":
                 raise RuntimeError(f"Could not remove untagged index child {repo}@{digest}")
 
@@ -710,10 +594,7 @@ def delete_images(body):
     with maintenance.locked():
         if maintenance.active():
             raise maintenance.Busy("Garbage collection is in progress")
-        if preview:
-            return delete_tagged_manifests(repo, tag, tags, preview, expected_plan)
-        with GATE.delete(repo):
-            return delete_tagged_manifests(repo, tag, tags, preview, expected_plan)
+        return delete_tagged_manifests(repo, tag, tags, preview, expected_plan)
 
 
 def delete_tagged_manifests(repo, tag, tags, preview, expected_plan):
@@ -725,43 +606,36 @@ def delete_tagged_manifests(repo, tag, tags, preview, expected_plan):
             raise Conflict("registry changed since the preview; review the new plan and try again")
         raise ValueError("tag not found" if requested is not None else "repository not found or has no tags to delete")
     digests = tag_digests(repo, repo_tags)
-    removed_tags = sorted(digests) if requested is None else list(requested)
-    selected = {digests[t] for t in removed_tags}
-    aliases = sorted(t for t, digest in digests.items() if t not in removed_tags and digest in selected)
-    if aliases:
-        # At confirmation the alias is new: the preview would have refused it.
-        raise (ValueError if preview else Conflict)("This manifest also has tags: " + ", ".join(aliases))
-    graph = manifest_graph(repo, encoded)
-    if not selected <= graph.keys():
-        raise Conflict("registry changed since the preview; review the new plan and try again")
-    lists = link_attachment_lists(graph, digests)
-    tagged = set(digests.values())
-    # Attachments go with their image. One with its own tag is kept, and
-    # delete_order then refuses to remove the image underneath it.
-    attachments = attached(graph, selected, tagged - lists)
-    remove_digests = delete_order(graph, selected | attachments)
-    removed = set(remove_digests)
-    # Untagged children wait for garbage collection, which checks them again.
-    children = reachable(graph, removed, children_only=True, stop=tagged - removed) - removed
-    children |= attached(graph, children, tagged - lists) - removed
-    remaining = {digest: links for digest, links in graph.items() if digest not in removed}
-    collected = collectable(remaining, children, tagged - removed, lists - removed)
-    # Bind the plan to the selection, every tag and everything it will remove.
+    # Bind a subset plan to the exact selection; keep the existing hash inputs
+    # for the single-tag and whole-repository plans.
     plan_scope = tags if tags is not None else tag
-    plan = [repo, plan_scope, digests, remove_digests, sorted(children)]
-    plan_id = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+    plan_id = hashlib.sha256(json.dumps([repo, plan_scope, digests], sort_keys=True).encode()).hexdigest()
     if not preview and expected_plan != plan_id:
         raise Conflict("registry changed since the preview; review the new plan and try again")
+    if tags is not None:
+        removed_tags = list(tags)
+        selected_digests = {digests[t] for t in removed_tags}
+        aliases = sorted(t for t, digest in digests.items() if t not in removed_tags and digest in selected_digests)
+        if aliases:
+            raise ValueError("This manifest also has tags: " + ", ".join(aliases))
+    elif tag is None:
+        removed_tags = sorted(digests)
+    else:
+        aliases = sorted(t for t, digest in digests.items() if t != tag and digest == digests[tag])
+        if aliases:
+            raise ValueError("This manifest also has tags: " + ", ".join(aliases))
+        removed_tags = [tag]
+    graph = manifest_graph(repo, encoded)
+    selected = {digests[t] for t in removed_tags}
+    if not selected <= graph.keys():
+        raise Conflict("registry changed since the preview; review the new plan and try again")
+    remove_digests = delete_order(graph, selected)
     result = {
         "repository": repo,
         "scope": "selected" if tags is not None else ("repository" if tag is None else "tag"),
         "tag": tag,
         "tags": removed_tags,
         "digests": remove_digests,
-        # Lists of attachments are removed too but are not attachments themselves.
-        "attachment_digests": [digest for digest in remove_digests if digest in attachments],
-        "attachments": len(attachments - lists),
-        "attachments_at_collection": sum(1 for digest in collected - lists if graph[digest].subject),
         "plan_id": plan_id,
         "preview": preview,
         "deleted": False,
@@ -774,6 +648,7 @@ def delete_tagged_manifests(repo, tag, tags, preview, expected_plan):
     pending = DATA / maintenance.PENDING
     was_pending = pending.exists()
     pending.touch()
+    children = reachable(graph, selected, children_only=True, stop=set(digests.values()) - selected) - selected
     if children:
         queue = maintenance.read(maintenance.INDEX_CHILDREN, {})
         maintenance.save(maintenance.INDEX_CHILDREN, {**queue, repo: sorted(children | set(queue.get(repo, [])))})
@@ -811,22 +686,6 @@ def remove_manifest(encoded, digest):
     if status in (400, 401, 403, 404, 405, 409, 415, 429):
         return "refused"
     return "unknown"
-
-
-HOP_HEADERS = {"connection", "content-length", "date", "keep-alive", "server", "transfer-encoding"}
-
-
-def forward_manifest(path, headers, body):
-    # Wait as long as nginx does: giving up early would reopen the repository
-    # to a delete while the registry may still be storing the manifest.
-    connection = http.client.HTTPConnection(urllib.parse.urlsplit(REGISTRY).netloc, timeout=900)
-    try:
-        connection.request("PUT", path, body, {
-            name: value for name, value in headers.items() if name.lower() not in HOP_HEADERS})
-        response = connection.getresponse()
-        return response.status, response.getheaders(), response.read()
-    finally:
-        connection.close()
 
 
 def telemetry_gauges():
@@ -1162,40 +1021,6 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, http.client.HTTPException) as exc:
             telemetry.count("registry_unavailable")
             self.as_json(503, {"error": "registry_unavailable", "message": str(exc)[:150]})
-
-    def registry_error(self, status, message, extra=()):
-        self.as_json(status, {"errors": [{"code": "UNAVAILABLE", "message": message}]}, extra)
-
-    def do_PUT(self):
-        """Forward a manifest upload that nginx has already authorized."""
-        path = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
-        match = re.fullmatch(r"/v2/(.+)/manifests/[^/]+/?", path, re.DOTALL)
-        if not match:
-            self.as_json(404, {"error": "not_found"})
-            return
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        retry = "a delete is running in this repository; try the push again", [("Retry-After", "5")]
-        try:
-            with GATE.push(match.group(1)) as waited:
-                # A held upload may outlive its client and nginx's drain, so it
-                # must not reach the registry once collection has been requested.
-                if waited and maintenance.active():
-                    self.registry_error(503, "garbage collection is starting; try the push again", retry[1])
-                    return
-                status, headers, payload = forward_manifest(self.path, self.headers, body)
-        except PushBlocked:
-            self.registry_error(503, *retry)
-            return
-        except (OSError, http.client.HTTPException):
-            self.registry_error(502, "the registry did not answer")
-            return
-        self.send_response(status)
-        for name, value in headers:
-            if name.lower() not in HOP_HEADERS:
-                self.send_header(name, value)
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
